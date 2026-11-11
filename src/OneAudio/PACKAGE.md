@@ -11,7 +11,7 @@ Audio decode, encode, resample, mix and analyse for .NET 10, written from the pu
 | Ogg Vorbis | yes | no |
 | Ogg Opus | yes | yes |
 | MP3 (MPEG-1/2/2.5 Layer III) | yes, gapless with LAME headers | no |
-| AAC-LC (M4A/MP4/3GP, ADTS) | mono and stereo up to 48 kHz, gapless | no |
+| AAC (M4A/MP4/3GP, ADTS) | AAC-LC and HE-AAC v1/v2 (SBR, parametric stereo), mono and stereo, output up to 96 kHz, gapless | AAC-LC, mono and stereo, 8-48 kHz, CBR / ABR / VBR (`.m4a` or ADTS) |
 | AMR / AMR-WB (.amr, .awb, 3GP) | yes, bit-exact with the 3GPP reference | no |
 
 Every decoder streams (`Read` into a span you provide, nothing allocated per call) and seeks to the exact frame. Malformed input raises a typed `OneAudioException`; sizes read from a file are checked against `AudioLimits` before anything is allocated.
@@ -78,7 +78,7 @@ using var output = File.Create("take.flac");
 FlacEncoder.Encode(input, output, new FlacEncoderSettings { CompressionLevel = 5 });   // decodes back bit-exact
 ```
 
-`WavEncoder` works the same way. `OpusFileWriter` writes an Ogg Opus file from float PCM and resamples input that is not 48 kHz.
+`WavEncoder` works the same way. `OpusFileWriter` writes an Ogg Opus file from float PCM and resamples input that is not 48 kHz. `AacEncoder` and `FlacPacketEncoder` produce packets for another container, and `Mp4AudioWriter` writes them as an `.m4a` (moov first by default).
 
 ### Loudness
 
