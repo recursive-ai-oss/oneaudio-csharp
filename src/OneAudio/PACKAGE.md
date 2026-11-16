@@ -1,6 +1,6 @@
 # RecursiveAI.OneAudio
 
-Audio decode, encode, resample, mix and analyse for .NET 10, written from the published specifications with **no dependencies beyond the base class library**. It is built first for game audio: the mixer's render callback allocates nothing and takes no locks. NativeAOT- and trim-clean (nothing uses reflection; formats are registered explicitly, so unused codecs trim away).
+Audio decode, encode, resample, mix and analyse for .NET 10, written from the published specifications with **no dependencies beyond the base class library**. The mixer's render callback allocates nothing and takes no locks. NativeAOT- and trim-clean (nothing uses reflection; formats are registered explicitly, so unused codecs trim away).
 
 ## Formats
 
