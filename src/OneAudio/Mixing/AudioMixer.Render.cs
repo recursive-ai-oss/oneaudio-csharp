@@ -417,7 +417,7 @@ public sealed partial class AudioMixer
         slot.Bus = c.Bus;
         slot.Priority = c.Priority;
         slot.StartAt = c.StartAt;
-        slot.Position = 0;
+        slot.Position = c.Offset;
         slot.InUnderrun = false;
         slot.StopAfterRamp = false;
         slot.RampLeft = 0;

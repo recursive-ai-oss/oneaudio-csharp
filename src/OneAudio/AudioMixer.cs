@@ -257,6 +257,20 @@ public readonly record struct PlayParams
     /// </summary>
     public long StartAtFrame { get; init; }
 
+    /// <summary>
+    /// Position in the clip, in source frames (before any rate conversion or pitch), where the voice's first pass begins; the voice's first
+    /// rendered frame (at <see cref="StartAtFrame"/>) is that source frame. Default 0, which behaves exactly as if the field did not exist.
+    /// <list type="bullet">
+    /// <item><description>Looping clip: an offset before <see cref="LoopStartFrame"/> starts there and plays into the loop; an offset at or past the loop end
+    /// wraps into the loop body, to <c>LoopStart + (offset - LoopStart) mod (LoopEnd - LoopStart)</c>. Later passes return to <see cref="LoopStartFrame"/>.</description></item>
+    /// <item><description>One-shot clip: an offset at or past the clip's length is clamped to it, so the voice plays nothing and ends at once (no exception).</description></item>
+    /// <item><description>A negative offset throws <see cref="ArgumentOutOfRangeException"/> from <see cref="AudioMixer.Play"/>.</description></item>
+    /// <item><description>Streaming sources: a non-zero offset throws <see cref="ArgumentException"/>; seek the decoder before creating the <see cref="StreamingSource"/> instead.</description></item>
+    /// </list>
+    /// A fade-in (<see cref="FadeInFrames"/>) starts at the offset. The mixer has no per-voice position query for clips.
+    /// </summary>
+    public long StartOffsetFrame { get; init; }
+
     /// <summary>Length of a linear fade from silence to <see cref="Gain"/>, in frames. 0 = no fade. Default 0.</summary>
     public int FadeInFrames { get; init; }
 
@@ -365,6 +379,7 @@ public sealed partial class AudioMixer : IAudioSource
         public int Aux;
         public int Priority;
         public long StartAt;
+        public long Offset;
         public int Frames;
         public float F0, F1, F2, F3;
         public ReverbSettings? Reverb;
@@ -1183,6 +1198,22 @@ public sealed partial class AudioMixer : IAudioSource
         return false;
     }
 
+    // Resolves PlayParams.StartOffsetFrame to the clip position of the first rendered frame, using the same loop-bound rules as AudioClip.ReadFrames.
+    private static long ResolveStartOffset(in PlayParams p, AudioSource src)
+    {
+        long off = p.StartOffsetFrame;
+        ArgumentOutOfRangeException.ThrowIfNegative(off, nameof(p.StartOffsetFrame));
+        if (off == 0) return 0;
+        if (src is not AudioClip clip) throw new ArgumentException("StartOffsetFrame applies to clips only; seek the decoder before creating a streaming source.", nameof(p));
+        long len = clip.Frames;
+        if (!p.Loop) return Math.Min(off, len);
+        long limit = p.LoopEndFrame < 0 || p.LoopEndFrame > len ? len : p.LoopEndFrame;
+        long ls = p.LoopStartFrame < 0 || p.LoopStartFrame >= limit ? 0 : p.LoopStartFrame;
+        if (off < limit) return off;
+        if (limit <= ls) return len; // no loop body: plays nothing
+        return ls + (off - ls) % (limit - ls);
+    }
+
     private Command BuildPlay(in PlayParams p, out int channels, out ResamplerQuality quality, out double ratio)
     {
         var src = p.Source ?? throw new ArgumentException("A source is required.", nameof(p));
@@ -1194,6 +1225,7 @@ public sealed partial class AudioMixer : IAudioSource
         CheckGain(p.Gain);
         CheckFinite(p.Pan, nameof(p));
         CheckPitch(p.Pitch);
+        long offset = ResolveStartOffset(p, src);
         bool needsConverter = src.Format.SampleRate != _sampleRate || p.Pitch != 1f || p.VariablePitch;
         ratio = 0;
         if (needsConverter)
@@ -1209,7 +1241,7 @@ public sealed partial class AudioMixer : IAudioSource
         {
             Kind = CommandKind.Play, Source = src, Gain = p.Gain, Pan = Math.Clamp(p.Pan, -1f, 1f), Loop = p.Loop,
             LoopStart = p.LoopStartFrame, LoopEnd = p.LoopEndFrame, Bus = p.Bus, Priority = p.Priority,
-            StartAt = p.StartAtFrame, Frames = p.FadeInFrames, Pitch = p.Pitch, Flag = p.VariablePitch,
+            StartAt = p.StartAtFrame, Offset = offset, Frames = p.FadeInFrames, Pitch = p.Pitch, Flag = p.VariablePitch,
         };
     }
 
