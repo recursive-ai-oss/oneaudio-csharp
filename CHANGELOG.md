@@ -9,7 +9,7 @@ versions follow [Semantic Versioning](https://semver.org/) once 1.0.0 is release
 
 ### Added
 
-- **`PlayParams.StartOffsetFrame`** starts a clip voice partway in, in source frames and before any resampling, so beds can start at different positions without copying the clip. In a loop an offset past the loop end wraps into the loop body; on a one-shot an offset at or past the end plays nothing; a negative offset or a non-zero offset on a streaming source throws. `RecursiveAI.OneAudio.Devices` changes only its version number.
+- **`PlayParams.StartOffsetFrame`** starts a clip voice partway in, in source frames and before any resampling, so beds can start at different positions without copying the clip. In a loop an offset at or past the loop end wraps into the loop body; on a one-shot an offset at or past the end plays nothing; a negative offset or a non-zero offset on a streaming source throws. `RecursiveAI.OneAudio.Devices` changes only its version number.
 
 ## [1.7.2] - 2026-11-02
 
