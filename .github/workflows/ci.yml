@@ -42,3 +42,41 @@ jobs:
         run: dotnet test --project tests/OneAudio.Devices.Tests/OneAudio.Devices.Tests.csproj -c Release --no-build
       - name: Repository rules (no package references, unsafe code only where allowed)
         run: tools/check-repo.sh
+
+  build-test-arm64:
+    name: build and test (linux-arm64)
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Restore
+        run: dotnet restore OneAudio.slnx
+      - name: Build (warnings are errors)
+        run: dotnet build OneAudio.slnx -c Release --no-restore
+      - name: Fetch test corpora
+        if: ${{ inputs.corpora }}
+        run: |
+          tools/fetch-corpus.sh "$RUNNER_TEMP/corpus"
+          echo "ONEAUDIO_CORPUS=$RUNNER_TEMP/corpus" >> "$GITHUB_ENV"
+      - name: Test (tests that need corpora or reference tools skip when those are absent)
+        run: dotnet test --project tests/OneAudio.Tests/OneAudio.Tests.csproj -c Release --no-build
+      - name: Test the device layer (manual and fake backends; real-device tests skip unless asked for)
+        run: dotnet test --project tests/OneAudio.Devices.Tests/OneAudio.Devices.Tests.csproj -c Release --no-build
+
+  aot-smoke-arm64:
+    name: NativeAOT publish (linux-arm64)
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Publish with trim and AOT warnings as errors
+        run: >
+          dotnet publish tests/OneAudio.AotSmoke/OneAudio.AotSmoke.csproj
+          -c Release -r linux-arm64 -o smoke-out
+          -p:TreatWarningsAsErrors=true -p:TrimmerSingleWarn=false
+      - name: Run the published binary
+        run: ./smoke-out/OneAudio.AotSmoke
