@@ -3,6 +3,7 @@ name: ci
 # Quick check on Linux x64, plus the whole platform check on Linux arm64 (no self-hosted arm64 machine exists). The wider
 # checks (Windows and macOS, the NativeAOT smoke apps, the browser-wasm allocation check and packing) run on self-hosted
 # test machines and report as commit statuses (`matrix/*`).
+# The linux-arm64 jobs run on main, pull requests and manual runs; ci-check/** pushes skip them.
 on:
   push:
     branches: [main, 'ci-check/**']
@@ -46,6 +47,7 @@ jobs:
   build-test-arm64:
     name: build and test (linux-arm64)
     runs-on: ubuntu-24.04-arm
+    if: github.event_name != 'push' || github.ref == 'refs/heads/main'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -68,6 +70,7 @@ jobs:
   aot-smoke-arm64:
     name: NativeAOT publish (linux-arm64)
     runs-on: ubuntu-24.04-arm
+    if: github.event_name != 'push' || github.ref == 'refs/heads/main'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
