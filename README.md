@@ -15,7 +15,7 @@ Package id `RecursiveAI.OneAudio`, namespace `OneAudio`. License: MIT OR Apache-
 - **The mixer** (`AudioMixer`): voices, a bus graph with sub-mixes, ducking, multichannel mapping, per-voice pitch, gain, pan, loops, fades, crossfade, voice cap with priority, streaming sources with a decode-ahead pump and underrun accounting, and low-pass / high-pass filters, a reverb and a lookahead limiter. The render callback allocates nothing and takes no locks.
 - **Loudness** (`LoudnessMeter`): BS.1770-5 / EBU R 128 momentary, short-term, integrated, loudness range and true peak, any sample rate, allocation-free; a normalisation gain helper.
 - **Devices** (`RecursiveAI.OneAudio.Devices`, a separate package): `Audio.Play(mixer)` plays on the default output device and `Audio.CreateInput()` records from the default input, with device enumeration, default-device following, reopening after a lost device, and counters read from the device's own position (frames written and played, played peak, underruns, losses, reopens). Backends: ALSA on Linux, AAudio on Android, Core Audio on macOS and iOS, WASAPI on Windows; single-threaded hosts (such as a browser) can step a device themselves through `IManualDevice`.
-- Not included: spatial audio, MIDI, multichannel AAC, MP3 Layers I and II, MP3 and Vorbis encoding.
+- Not included: spatial audio, MIDI, multichannel AAC, MP3 Layers I and II, Vorbis encoding.
 
 ## Quick look
 
@@ -29,7 +29,7 @@ using var music = mixer.PlayStream("music.ogg", loop: true);           // long s
 
 // On the audio device thread (no allocation, no locks):   mixer.Render(deviceBuffer);
 
-Audio.Transcode("take.wav", "take.flac");                  // format from the extension: .wav, .flac, .opus, .m4a (AAC-LC), .aac
+Audio.Transcode("take.wav", "take.flac");                  // format from the extension: .wav, .flac, .opus, .m4a (AAC-LC), .aac, .mp3
 var loudness = Audio.Measure("take.flac");                 // loudness.IntegratedLufs, .LoudnessRange, .TruePeakDbtp
 Audio.Normalize("take.wav", "take-14.wav");                // -14 LUFS, true peak at most -1 dBTP
 ```

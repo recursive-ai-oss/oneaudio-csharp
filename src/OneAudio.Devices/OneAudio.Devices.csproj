@@ -3,7 +3,7 @@
     <PackageId>$(OneAudioPackageId).Devices</PackageId>
     <RootNamespace>OneAudio.Devices</RootNamespace>
     <!-- Versioned in lockstep with the core package; the release workflow checks the tag against both. -->
-    <Version Condition="'$(Version)' == ''">1.8.0</Version>
+    <Version Condition="'$(Version)' == ''">1.9.0</Version>
     <!-- Pack fails if the public API breaks against the last published release. -->
     <EnablePackageValidation>true</EnablePackageValidation>
     <PackageValidationBaselineVersion>1.8.0</PackageValidationBaselineVersion>
