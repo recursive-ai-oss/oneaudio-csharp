@@ -71,8 +71,8 @@ public sealed record MixerOptions
     /// source's rate differs from <see cref="SampleRate"/> or it is pitched; its ratio is <c>SampleRate / (sourceRate * pitch)</c>.
     /// The polyphase filter widens as the ratio falls, so converter memory scales with <c>1 / min(1, ConverterMinRatio)</c>:
     /// a <see cref="ResamplerQuality.Polyphase"/> converter takes about 0.3 MB at 1.0, 0.6 MB at 0.5 (the default) and 1.2 MB at 0.25
-    /// (<see cref="ResamplerQuality.PolyphaseFast"/> is smaller, <see cref="ResamplerQuality.Linear"/> negligible). Play rejects a
-    /// voice whose starting ratio is outside this range, and <see cref="AudioMixer.SetPitch"/> clamps to it. Range 1/64 to
+    /// (<see cref="ResamplerQuality.PolyphaseFast"/> is smaller, <see cref="ResamplerQuality.Linear"/> negligible). Play clamps a
+    /// voice whose starting ratio is outside this range to it, as <see cref="AudioMixer.SetPitch"/> does. Range 1/64 to
     /// <see cref="ConverterMaxRatio"/>. Default 0.5: a 96 kHz source at pitch 1, or a 48 kHz source up to an octave higher.
     /// </summary>
     public double ConverterMinRatio { get; init; } = 0.5;
@@ -276,8 +276,9 @@ public readonly record struct PlayParams
 
     /// <summary>
     /// Playback speed multiplier, which also shifts pitch: 2 plays an octave up at twice the speed. Range
-    /// <see cref="AudioMixer.MinPitch"/> to <see cref="AudioMixer.MaxPitch"/>, and the resulting conversion ratio must lie within
-    /// <see cref="MixerOptions.ConverterMinRatio"/> to <see cref="MixerOptions.ConverterMaxRatio"/>. Default 1.
+    /// <see cref="AudioMixer.MinPitch"/> to <see cref="AudioMixer.MaxPitch"/>. If the resulting conversion ratio falls outside
+    /// <see cref="MixerOptions.ConverterMinRatio"/> to <see cref="MixerOptions.ConverterMaxRatio"/> the voice plays at the nearest
+    /// ratio in that range (a smaller speed change than asked for). Default 1.
     /// </summary>
     public float Pitch { get; init; } = 1f;
 
@@ -562,8 +563,8 @@ public sealed partial class AudioMixer : IAudioSource
     /// <param name="parameters">What to play and how.</param>
     /// <returns>A handle, or <c>default</c> (invalid) if the command queue was full.</returns>
     /// <exception cref="ArgumentException">The source is missing or has too many channels.</exception>
-    /// <exception cref="ArgumentOutOfRangeException">Bus, fade, gain or pitch is out of range, or the conversion ratio (from the
-    /// source's rate and the pitch) is outside <see cref="MixerOptions.ConverterMinRatio"/> to <see cref="MixerOptions.ConverterMaxRatio"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Bus, fade, gain or pitch is out of range. A conversion ratio (from the source's rate
+    /// and the pitch) outside <see cref="MixerOptions.ConverterMinRatio"/> to <see cref="MixerOptions.ConverterMaxRatio"/> does not throw: it is clamped.</exception>
     public VoiceHandle Play(in PlayParams parameters)
     {
         Command cmd = BuildPlay(in parameters, out int channels, out ResamplerQuality quality, out double ratio);
@@ -1231,8 +1232,8 @@ public sealed partial class AudioMixer : IAudioSource
         if (needsConverter)
         {
             ratio = _sampleRate / ((double)src.Format.SampleRate * p.Pitch);
-            if (!(ratio >= _minRatio && ratio <= _maxRatio))
-                throw new ArgumentOutOfRangeException(nameof(p), $"The conversion ratio {ratio:F4} (mixer rate / source rate / pitch) is outside the converter range {_minRatio} to {_maxRatio}; widen MixerOptions.ConverterMinRatio/ConverterMaxRatio or change the pitch.");
+            // Out-of-range ratios clamp, as SetPitch does: the voice plays at the nearest speed the converter supports.
+            ratio = Math.Clamp(ratio, _minRatio, _maxRatio);
             bool pitched = p.Pitch != 1f || p.VariablePitch;
             quality = p.Resampling ?? (pitched ? ResamplerQuality.Linear : ResamplerQuality.PolyphaseFast);
             if (!Enum.IsDefined(quality)) throw new ArgumentOutOfRangeException(nameof(p), "Unknown resampler quality.");

@@ -184,15 +184,33 @@ public class MixerResamplingTests
     }
 
     [Fact]
+    public void Play_RatioBeyondConverterRange_IsClampedAndPlays()
+    {
+        // 48 kHz mixer, 44.1 kHz clip, pitch 4: ratio 0.2721 is below the default 0.5, so the voice runs at 0.5 (twice the source speed).
+        var m = new AudioMixer(new MixerOptions { SampleRate = Rate, Channels = 1 });
+        var h = m.Play(new PlayParams(RampClip(44100, 44100)) { Pitch = 4f });
+        Assert.True(h.IsValid);
+        var o = new float[4800];
+        m.Render(o);
+        Assert.Equal(1, m.ActiveVoices);
+        Assert.Contains(o, x => Math.Abs(x) > 0.01f);
+        // 1 s of source at ratio 0.5 lasts 0.5 s: the voice is over after 0.5 s + converter tail, but not before 0.45 s.
+        int rendered = 4800;
+        while (m.ActiveVoices > 0 && rendered < 48000) { m.Render(o); rendered += o.Length; }
+        Assert.InRange(rendered, 21600, 26400);
+    }
+
+    [Fact]
     public void Play_NeedingConverter_Validates()
     {
         // Without a custom factory the library's resamplers are used.
         var plain = new AudioMixer(new MixerOptions { SampleRate = Rate });
         Assert.True(plain.Play(new PlayParams(RampClip(44100, 4))).IsValid);
         Assert.True(plain.Play(new PlayParams(RampClip(Rate, 4)) { Pitch = 2f }).IsValid);
-        // The ratio is checked against the converter range on the control thread.
-        Assert.Throws<ArgumentOutOfRangeException>(() => plain.Play(new PlayParams(RampClip(1, 4))));
-        Assert.Throws<ArgumentOutOfRangeException>(() => plain.Play(new PlayParams(RampClip(Rate, 4)) { Pitch = 4f })); // ratio 0.25 < 0.5
+        // A ratio outside the converter range is clamped, not rejected; the pitch range itself is still checked.
+        Assert.True(plain.Play(new PlayParams(RampClip(1, 4))).IsValid);
+        Assert.True(plain.Play(new PlayParams(RampClip(Rate, 4)) { Pitch = 4f }).IsValid); // ratio 0.25 < 0.5
+        Assert.Throws<ArgumentOutOfRangeException>(() => plain.Play(new PlayParams(RampClip(Rate, 4)) { Pitch = 100f }));
         var wide = new AudioMixer(new MixerOptions { SampleRate = Rate, ConverterMinRatio = 0.25 });
         Assert.True(wide.Play(new PlayParams(RampClip(Rate, 4)) { Pitch = 4f }).IsValid);
 

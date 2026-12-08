@@ -5,6 +5,18 @@ versions follow [Semantic Versioning](https://semver.org/) once 1.0.0 is release
 
 ## [Unreleased]
 
+## [1.9.0]
+
+`RecursiveAI.OneAudio.Devices` changes only its version number. The API changes are additive.
+
+### Added
+
+- **MP3 encoder** (`Mp3Encoder`, `Mp3FileWriter`, `Mp3EncoderSettings`, `Mp3RateControl`, `AudioFileFormat.Mp3`, `TranscodeOptions.Mp3`, `.mp3` in `Audio.Transcode`): Layer III for MPEG-1 at 32/44.1/48 kHz and MPEG-2 at 16/22.05/24 kHz, mono and stereo; CBR with a bit reservoir and VBR; per-frame left/right or mid/side; short blocks; Info/Xing header with encoder delay and padding, so FFmpeg and mpg123 decode back exactly the input length. Not included: MPEG-2.5 output, intensity stereo, scfsi, mixed blocks, preflag, scalefac_scale, CRC protection, ID3 tags. Other input rates are resampled to the next MP3 rate by the file writer. Against LAME 3.101 (ViSQOL v3 audio mode, files not used for tuning): speech at 48 and 64 kbit/s CBR scores 4.50 and 4.64 against LAME's 4.54 and 4.60, and VBR at 58 kbit/s scores 4.64 against LAME V6's 4.60 at 60 kbit/s; music is behind, at 128 kbit/s CBR 4.19 against 4.50 and at about 110 kbit/s VBR 4.12 against 4.35 for LAME V5 at 108 kbit/s.
+
+### Fixed
+
+- **`AudioMixer.Play` clamps the starting conversion ratio** to `ConverterMinRatio`..`ConverterMaxRatio` as `SetPitch` does, where it used to throw `ArgumentOutOfRangeException`.
+
 ## [1.8.0] - 2026-11-28
 
 ### Added

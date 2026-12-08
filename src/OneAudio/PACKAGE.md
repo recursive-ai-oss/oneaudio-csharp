@@ -10,7 +10,7 @@ Audio decode, encode, resample, mix and analyse for .NET 10, written from the pu
 | FLAC (native and Ogg) | all depths 4-32 bit, 1-8 channels, bit-exact | levels 0-8 |
 | Ogg Vorbis | yes | no |
 | Ogg Opus | yes | yes |
-| MP3 (MPEG-1/2/2.5 Layer III) | yes, gapless with LAME headers | no |
+| MP3 (MPEG-1/2/2.5 Layer III) | yes, gapless with LAME headers | MPEG-1/2 Layer III, mono and stereo, 16-48 kHz, CBR / VBR, joint stereo, short blocks, Info/Xing header with gapless delay |
 | AAC (M4A/MP4/3GP, ADTS) | AAC-LC and HE-AAC v1/v2 (SBR, parametric stereo), mono and stereo, output up to 96 kHz, gapless | AAC-LC, mono and stereo, 8-48 kHz, CBR / ABR / VBR (`.m4a` or ADTS) |
 | AMR / AMR-WB (.amr, .awb, 3GP) | yes, bit-exact with the 3GPP reference | no |
 
