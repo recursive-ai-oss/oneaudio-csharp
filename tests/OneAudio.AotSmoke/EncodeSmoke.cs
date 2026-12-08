@@ -131,7 +131,31 @@ internal static class EncodeSmoke
             if (10 * Math.Log10(sig / err) < 20) return Fail("aac snr");
         }
 
-        Console.WriteLine($"ok: encoders wrote wav, flac (level 0 {sizes[0]} bytes, level 8 {sizes[1]} bytes), packet flac and an AAC-LC MP4, and all read back");
+        // MP3: mono 24 kHz constant rate and stereo 44.1 kHz variable rate through the file writer, read back through the MP3 decoder.
+        foreach (var (mrate, mch, vbr) in new[] { (24_000, 1, false), (44_100, 2, true) })
+        {
+            var tone = new float[mrate * mch];
+            for (int i = 0; i < mrate; i++)
+                for (int c = 0; c < mch; c++) tone[i * mch + c] = 0.4f * MathF.Sin(2 * MathF.PI * 440 * (c + 1) * i / mrate);
+            var mp3 = new MemoryStream();
+            var settings = new OneAudio.Mp3.Mp3EncoderSettings { RateControl = vbr ? OneAudio.Mp3.Mp3RateControl.Vbr : OneAudio.Mp3.Mp3RateControl.Cbr };
+            using (var mw = new OneAudio.Mp3.Mp3FileWriter(mp3, new OneAudio.Mp3.Mp3FileWriterSettings { InputSampleRate = mrate, Channels = mch, Encoder = settings }, leaveOpen: true))
+            {
+                mw.Write(tone);
+                mw.Finish();
+            }
+            mp3.Position = 0;
+            using var md = AudioDecoder.Open(mp3, new AudioCodecRegistry().AddMp3());
+            var got = new float[tone.Length];
+            int filled = 0, n;
+            while (filled < got.Length && (n = md.Read(got.AsSpan(filled))) > 0) filled += n * mch;
+            if (filled != tone.Length || md.LengthFrames != mrate || md.Format.SampleRate != mrate) return Fail("mp3 length");
+            double err = 0, sig = 0;
+            for (int i = 0; i < tone.Length; i++) { err += (got[i] - tone[i]) * (double)(got[i] - tone[i]); sig += tone[i] * (double)tone[i]; }
+            if (10 * Math.Log10(sig / err) < 30) return Fail("mp3 snr");
+        }
+
+        Console.WriteLine($"ok: encoders wrote wav, flac (level 0 {sizes[0]} bytes, level 8 {sizes[1]} bytes), packet flac, an AAC-LC MP4 and MP3 (CBR mono, VBR stereo), and all read back");
         return 0;
     }
 

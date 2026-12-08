@@ -2,6 +2,7 @@ using OneAudio.Loudness;
 using OneAudio.Flac;
 using OneAudio.Opus;
 using OneAudio.Aac;
+using OneAudio.Mp3;
 using OneAudio.Mp4;
 
 namespace OneAudio;
@@ -204,9 +205,9 @@ public sealed class AudioKit
     // ------------------------------------------------------------------ transcode
 
     /// <summary>
-    /// Converts an audio file to WAV, FLAC, Ogg Opus, AAC-LC in MP4 (<c>.m4a</c>) or ADTS (<c>.aac</c>), resampling and remixing on the way if asked. The output format
+    /// Converts an audio file to WAV, FLAC, Ogg Opus, MP3 (<c>.mp3</c>), AAC-LC in MP4 (<c>.m4a</c>) or ADTS (<c>.aac</c>), resampling and remixing on the way if asked. The output format
     /// comes from <see cref="TranscodeOptions.Format"/> or else the output file's extension (<c>.wav</c>, <c>.flac</c>,
-    /// <c>.opus</c>/<c>.ogg</c>, <c>.m4a</c>/<c>.mp4</c>, <c>.aac</c>). Streams block by block, so memory use does not depend on the length. WAV and FLAC from a lossless integer
+    /// <c>.opus</c>/<c>.ogg</c>, <c>.m4a</c>/<c>.mp4</c>, <c>.aac</c>, <c>.mp3</c>). Streams block by block, so memory use does not depend on the length. WAV and FLAC from a lossless integer
     /// source are bit-exact when nothing is converted; the output file is deleted if the conversion fails.
     /// </summary>
     /// <param name="inputPath">Source file.</param>
@@ -398,6 +399,23 @@ public sealed class AudioKit
             case AudioFileFormat.AacAdts:
                 frames = EncodeAac(source, format == AudioFileFormat.AacAdts, options.Aac, options.FastStart, output, ct);
                 break;
+            case AudioFileFormat.Mp3:
+            {
+                if (fmt.Channels > 2)
+                    throw new ArgumentException($"MP3 output takes one or two channels, not {fmt.Channels}; set TranscodeOptions.Channels.", nameof(source));
+                var settings = new Mp3FileWriterSettings { InputSampleRate = fmt.SampleRate, Channels = fmt.Channels, Encoder = options.Mp3 ?? new Mp3EncoderSettings() };
+                using var writer = new Mp3FileWriter(output, settings, leaveOpen: true);
+                var buffer = new float[4096 * fmt.Channels];
+                int n;
+                while ((n = source.Read(buffer)) > 0)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    writer.Write(buffer.AsSpan(0, n * fmt.Channels));
+                }
+                writer.Finish();
+                frames = writer.FramesWritten;
+                break;
+            }
             default:
                 throw new ArgumentOutOfRangeException(nameof(format));
         }
@@ -463,7 +481,8 @@ public sealed class AudioKit
         ".opus" or ".ogg" or ".oga" => AudioFileFormat.Opus,
         ".m4a" or ".mp4" or ".m4b" => AudioFileFormat.Aac,
         ".aac" => AudioFileFormat.AacAdts,
-        var ext => throw new ArgumentException($"Cannot tell the output format from the extension '{ext}'; use .wav, .flac, .opus, .m4a or .aac, or set TranscodeOptions.Format.", nameof(path)),
+        ".mp3" => AudioFileFormat.Mp3,
+        var ext => throw new ArgumentException($"Cannot tell the output format from the extension '{ext}'; use .wav, .flac, .opus, .m4a, .aac or .mp3, or set TranscodeOptions.Format.", nameof(path)),
     };
 
     private static void CheckDistinct(string inputPath, string outputPath)

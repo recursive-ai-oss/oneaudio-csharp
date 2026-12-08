@@ -2,6 +2,7 @@ using OneAudio.Loudness;
 using OneAudio.Flac;
 using OneAudio.Opus;
 using OneAudio.Aac;
+using OneAudio.Mp3;
 
 namespace OneAudio;
 
@@ -22,6 +23,13 @@ public enum AudioFileFormat
     Aac = 3,
     /// <summary>AAC-LC as a bare ADTS stream (ISO/IEC 14496-3 1.A.2). File extension <c>.aac</c>. Same limits as <see cref="Aac"/>.</summary>
     AacAdts = 4,
+    /// <summary>
+    /// MPEG audio Layer III (<c>.mp3</c>): MPEG-1 at 32, 44.1 and 48 kHz or MPEG-2 at 16, 22.05 and 24 kHz, mono or stereo, with an Info or Xing header
+    /// frame that carries the encoder delay and padding so gapless players cut the output to the input length. A source at another
+    /// rate is resampled to the next higher MP3 rate (8000, 11025 and 12000 Hz to 16000, 44101 to 47999 to 48000, anything above to 48000)
+    /// unless <see cref="ConversionOptions.SampleRate"/> picks the rate. No ID3 tag is written.
+    /// </summary>
+    Mp3 = 5,
 }
 
 /// <summary>Sample-rate and channel conversion shared by the happy-path calls.</summary>
@@ -87,6 +95,12 @@ public sealed record TranscodeOptions : ConversionOptions
     /// convert first.
     /// </summary>
     public AacEncoderSettings? Aac { get; init; }
+
+    /// <summary>
+    /// MP3 settings for <see cref="AudioFileFormat.Mp3"/> (default constant bit rate at 64 kbit/s per channel, joint stereo). The source must be mono or
+    /// stereo; use <see cref="ConversionOptions.Channels"/> to convert first. Rates MP3 cannot carry are resampled as described at <see cref="AudioFileFormat.Mp3"/>.
+    /// </summary>
+    public Mp3EncoderSettings? Mp3 { get; init; }
 
     /// <summary>
     /// For <see cref="AudioFileFormat.Aac"/> (MP4/M4A): write the <c>moov</c> box before the media data so the file plays while it
