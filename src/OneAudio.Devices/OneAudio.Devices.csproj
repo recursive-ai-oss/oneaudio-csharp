@@ -6,7 +6,7 @@
     <Version Condition="'$(Version)' == ''">1.9.0</Version>
     <!-- Pack fails if the public API breaks against the last published release. -->
     <EnablePackageValidation>true</EnablePackageValidation>
-    <PackageValidationBaselineVersion>1.8.0</PackageValidationBaselineVersion>
+    <PackageValidationBaselineVersion>1.9.0</PackageValidationBaselineVersion>
     <IsAotCompatible>true</IsAotCompatible>
     <IsTrimmable>true</IsTrimmable>
     <Description>Audio device playback and capture for OneAudio: WASAPI, Core Audio, ALSA and AAudio over the operating system's own libraries, with no dependencies beyond the base class library.</Description>

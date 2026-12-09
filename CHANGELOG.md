@@ -5,7 +5,7 @@ versions follow [Semantic Versioning](https://semver.org/) once 1.0.0 is release
 
 ## [Unreleased]
 
-## [1.9.0]
+## [1.9.0] - 2026-12-08
 
 `RecursiveAI.OneAudio.Devices` changes only its version number. The API changes are additive.
 
