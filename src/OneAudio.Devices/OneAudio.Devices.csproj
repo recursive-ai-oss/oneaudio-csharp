@@ -9,7 +9,7 @@
     <PackageValidationBaselineVersion>1.9.0</PackageValidationBaselineVersion>
     <IsAotCompatible>true</IsAotCompatible>
     <IsTrimmable>true</IsTrimmable>
-    <Description>Audio device playback and capture for OneAudio: WASAPI, Core Audio, ALSA and AAudio over the operating system's own libraries, with no dependencies beyond the base class library.</Description>
+    <Description>Audio playback and capture for RecursiveAI.OneAudio on Windows, macOS, Linux, iOS and Android over WASAPI, Core Audio, ALSA and AAudio, through the operating system's own libraries with no other dependencies.</Description>
     <!-- The operating-system calls (COM v-tables, the Objective-C runtime, callback function pointers) need unsafe code.
          It is allowed in Interop/ only; the rest of the assembly is safe code, and tools/check-repo.sh (run by CI) fails
          if unsafe constructs appear anywhere else. -->
