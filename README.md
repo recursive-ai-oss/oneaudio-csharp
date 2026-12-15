@@ -1,5 +1,7 @@
 # OneAudio
 
+[Website](https://recursiveai.org/oneaudio/) · [Docs](https://recursiveai.org/oneaudio/docs/) · [Cookbook](https://recursiveai.org/oneaudio/cookbook/)
+
 **Audio for .NET in pure managed code: decode WAV, FLAC, Opus, Vorbis, MP3, AAC and AMR, encode to WAV, FLAC, Opus, AAC and MP3, resample, mix in real time without allocating, measure loudness, and play or record on Windows, macOS, Linux, iOS and Android.** No native codec libraries and no dependencies beyond the .NET base class library, so the same code runs everywhere .NET 10 does, NativeAOT and trimmed apps included. Its decoders are faster than NVorbis, Concentus, NLayer and PureFlac and allocate a fixed few hundred KB where most of those allocate tens of megabytes.
 
 [![NuGet](https://img.shields.io/nuget/v/RecursiveAI.OneAudio.svg)](https://www.nuget.org/packages/RecursiveAI.OneAudio)
