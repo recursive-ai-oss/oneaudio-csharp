@@ -5,6 +5,10 @@ versions follow [Semantic Versioning](https://semver.org/) once 1.0.0 is release
 
 ## [Unreleased]
 
+### Added
+
+- **Pitch-preserving time stretch** (`OneAudio.TimeStretching.TimeStretcher`, `TimeStretcherOptions`): changes the playback speed of a stream of interleaved float audio from 1/16 to 16 times without changing its pitch (waveform similarity overlap-add; best from 0.5 to 2 times). The rate can change while running; at exactly 1 the output is the input; every output frame maps to a source position, for use as a playback clock; channels are cut together so they stay in phase; processing does not allocate.
+
 ## [1.9.0] - 2026-12-08
 
 `RecursiveAI.OneAudio.Devices` changes only its version number. The API changes are additive.
