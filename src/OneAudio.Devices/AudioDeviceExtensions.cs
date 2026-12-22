@@ -18,7 +18,16 @@ public static class AudioDeviceExtensions
         {
             ArgumentNullException.ThrowIfNull(mixer);
             var output = AudioOutputDevice.Open(mixer, options);
-            output.Start();
+            try
+            {
+                output.Start();
+            }
+            catch
+            {
+                output.Dispose();
+                throw;
+            }
+
             return output;
         }
 
@@ -29,7 +38,16 @@ public static class AudioDeviceExtensions
         public static AudioOutputDevice CreateOutput(IAudioSource source, DeviceStreamOptions? options = null)
         {
             var output = AudioOutputDevice.Open(source, options);
-            output.Start();
+            try
+            {
+                output.Start();
+            }
+            catch
+            {
+                output.Dispose();
+                throw;
+            }
+
             return output;
         }
 
@@ -40,7 +58,16 @@ public static class AudioDeviceExtensions
         public static AudioOutputDevice CreateOutput(RenderCallback callback, DeviceStreamOptions? options = null)
         {
             var output = AudioOutputDevice.Open(callback, options);
-            output.Start();
+            try
+            {
+                output.Start();
+            }
+            catch
+            {
+                output.Dispose();
+                throw;
+            }
+
             return output;
         }
 
@@ -50,7 +77,16 @@ public static class AudioDeviceExtensions
         public static AudioInputDevice CreateInput(DeviceStreamOptions? options = null)
         {
             var input = AudioInputDevice.Open(options);
-            input.Start();
+            try
+            {
+                input.Start();
+            }
+            catch
+            {
+                input.Dispose();
+                throw;
+            }
+
             return input;
         }
 
@@ -61,7 +97,16 @@ public static class AudioDeviceExtensions
         public static AudioInputDevice CreateInput(CaptureCallback callback, DeviceStreamOptions? options = null)
         {
             var input = AudioInputDevice.Open(callback, options);
-            input.Start();
+            try
+            {
+                input.Start();
+            }
+            catch
+            {
+                input.Dispose();
+                throw;
+            }
+
             return input;
         }
     }

@@ -92,6 +92,7 @@ public sealed class AudioInputDevice : IDisposable
 
     /// <summary>Opens the device and starts capturing. A device that cannot be opened is not an error; see <see cref="DeviceState.NoDevice"/> and <see cref="LastError"/>.</summary>
     /// <exception cref="ObjectDisposedException">The input was disposed.</exception>
+    /// <exception cref="PlatformNotSupportedException">The backend is not manual and the runtime cannot start threads (a browser).</exception>
     public void Start() => _engine.Start();
 
     /// <summary>Stops the device without closing it; capturing resumes with <see cref="Resume"/>.</summary>

@@ -9,6 +9,11 @@ versions follow [Semantic Versioning](https://semver.org/) once 1.0.0 is release
 
 - Package validation compares against 1.9.1.
 
+### Fixed
+
+- **A device `Start` that failed in a browser left `Dispose` throwing.** Where the runtime cannot start threads, `Start` now throws a
+  `PlatformNotSupportedException` that says to use a manual backend, the device stays unstarted, and `Dispose` is safe.
+
 ## [1.9.1] - 2026-12-21
 
 Seek fixes for audio read through an `IPacketSource`, such as the audio track of a video file. No API changes. `RecursiveAI.OneAudio.Devices` changes only its version number.
