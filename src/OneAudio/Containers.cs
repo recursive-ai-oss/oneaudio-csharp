@@ -109,7 +109,14 @@ public interface IPacketSource : IDisposable
     /// Reads the next packet. The returned data is valid until the next call on this source.
     /// </summary>
     /// <param name="packet">The packet.</param>
-    /// <returns>False at the end of the stream.</returns>
+    /// <returns>
+    /// False when there is no packet to give: at the end of the stream, or, for a source that is still receiving data,
+    /// for the moment. The decoders in this library ask again on the next read and carry on where they stopped, so a source
+    /// that has ended must keep returning false. Trimming at the end of a stream follows the packets
+    /// (<see cref="PacketView.EndFrame"/>, <see cref="PacketView.DiscardEndFrames"/>), never a false return.
+    /// Creating a decoder does not wait: the header packets, and for AAC the access units looked at to detect SBR and
+    /// parametric stereo, must be available then.
+    /// </returns>
     /// <exception cref="AudioFormatException">The container framing is invalid.</exception>
     bool TryReadPacket(out PacketView packet);
 

@@ -94,6 +94,10 @@ public sealed class VorbisDecoder : IAudioDecoder
     private bool _ended;
     private bool _anchored;
 
+    // A later link of a chain whose comment and setup headers have not all arrived.
+    private VorbisSetup? _nextSetup;
+    private bool _nextCommentsRead;
+
     private VorbisDecoder(IPacketSource packets, AudioLimits limits, VorbisSetup setup)
     {
         _packets = packets;
@@ -194,10 +198,10 @@ public sealed class VorbisDecoder : IAudioDecoder
     private static void ReadRemainingHeaders(IPacketSource packets, VorbisSetup setup, AudioLimits limits)
     {
         if (!packets.TryReadPacket(out var comment) || !comment.IsHeader)
-            throw new AudioFormatException("The Vorbis comment header is missing.");
+            throw MissingHeader(false);
         setup.ParseComments(comment.Data, limits);
         if (!packets.TryReadPacket(out var setupPacket) || !setupPacket.IsHeader)
-            throw new AudioFormatException("The Vorbis setup header is missing.");
+            throw MissingHeader(true);
         setup.ParseSetup(setupPacket.Data, limits);
     }
 
@@ -327,7 +331,9 @@ public sealed class VorbisDecoder : IAudioDecoder
         if (_ended) return false;
         while (true)
         {
-            if (!_packets.TryReadPacket(out var p)) { _ended = true; return false; }
+            if (_nextSetup is not null && !ContinueLink()) return false;
+            // Not latched: the source may only be waiting for more data. End trimming comes from the packets themselves.
+            if (!_packets.TryReadPacket(out var p)) return false;
             if (p.IsHeader)
             {
                 if (!BeginLinkFromHeaders(p)) { _ended = true; return false; }
@@ -384,7 +390,33 @@ public sealed class VorbisDecoder : IAudioDecoder
         catch (UnsupportedAudioFormatException) { return false; }
         // A different format ends the stream: Format cannot change while reading (see SelectRun).
         if (FormatOf(setup) != _format) return false;
-        ReadRemainingHeaders(_packets, setup, _limits);
+        _nextSetup = setup;
+        _nextCommentsRead = false;
+        return true;
+    }
+
+    /// <summary>Reads the rest of a new link's headers and switches to it. False while the source has no packet.</summary>
+    private bool ContinueLink()
+    {
+        var setup = _nextSetup!;
+        while (true)
+        {
+            if (!_packets.TryReadPacket(out var p))
+            {
+                // An Ogg file read directly has no later data: it is truncated.
+                if (_ogg is null) return false;
+                throw MissingHeader(_nextCommentsRead);
+            }
+            if (!p.IsHeader) throw MissingHeader(_nextCommentsRead);
+            if (_nextCommentsRead)
+            {
+                setup.ParseSetup(p.Data, _limits);
+                break;
+            }
+            setup.ParseComments(p.Data, _limits);
+            _nextCommentsRead = true;
+        }
+        _nextSetup = null;
         _setup = setup;
         _synth = new VorbisSynthesizer(setup);
         _channelMap = MapFor(setup.Channels);
@@ -392,6 +424,9 @@ public sealed class VorbisDecoder : IAudioDecoder
         StartLinkAt(_activeLink);
         return true;
     }
+
+    private static AudioFormatException MissingHeader(bool commentsRead) =>
+        new(commentsRead ? "The Vorbis setup header is missing." : "The Vorbis comment header is missing.");
 
     /// <inheritdoc />
     public void Seek(long frame)
@@ -408,6 +443,7 @@ public sealed class VorbisDecoder : IAudioDecoder
         _outPos = _outLen = 0;
         _pos = frame;
         _skipFrames = 0;
+        _nextSetup = null;
         if (frame >= _length)
         {
             _ended = true;

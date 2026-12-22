@@ -28,6 +28,7 @@ internal sealed class AmrStreamDecoder : IAudioDecoder
     private int _packetDiscard;   // PacketView.DiscardEndFrames
     private int _bufPos;
     private int _bufCount;
+    private long _discard;        // frames a seek still has to drop, possibly across a pause in the source
     private long _position;
     private bool _disposed;
 
@@ -101,7 +102,8 @@ internal sealed class AmrStreamDecoder : IAudioDecoder
             _frameInPacket++;
             long keep = Math.Clamp(_frameSize - Math.Max(0, _packetDiscard - tail), 0, _frameSize);
             if (keep == 0) continue;
-            _bufPos = 0;
+            _bufPos = (int)Math.Min(_discard, keep);
+            _discard -= _bufPos;
             _bufCount = (int)keep;
             return true;
         }
@@ -141,15 +143,10 @@ internal sealed class AmrStreamDecoder : IAudioDecoder
         _bufPos = _bufCount = 0;
         _packetPos = _packetLen = 0;
         _frameInPacket = 0;
-        long discard = frame - start;
-        if (discard < 0) throw new AudioFormatException("The container positioned after the requested frame.");
-        while (discard > 0)
-        {
-            if (!DecodeNext()) break; // past the end: the next read reports the end of the stream
-            long take = Math.Min(discard, _bufCount);
-            _bufPos = (int)take;
-            discard -= take;
-        }
+        if (frame < start) throw new AudioFormatException("The container positioned after the requested frame.");
+        _discard = frame - start;
+        // Stops early past the end, or while the source waits for data; reads carry on dropping what is left.
+        while (_discard > 0 && DecodeNext()) { }
         _position = frame;
     }
 
