@@ -5,6 +5,16 @@ versions follow [Semantic Versioning](https://semver.org/) once 1.0.0 is release
 
 ## [Unreleased]
 
+## [1.9.1] - 2026-12-21
+
+Seek fixes for audio read through an `IPacketSource`, such as the audio track of a video file. No API changes. `RecursiveAI.OneAudio.Devices` changes only its version number.
+
+### Fixed
+
+- **`AacDecoder.Seek` could loop forever** on a valid file, for example a Matroska file (timestamps in whole milliseconds), or when the packet source did not know where it had landed. It now always returns: if the landing position cannot be used it reads from the first packet and counts.
+- **Seeks landed in the wrong place** when the source's timeline starts late (an audio track that begins after the video) or does not count the encoder delay: AAC landed early, and Opus landed early in longer files. Packet timestamps relative to the first packet's are now used when the source has them. The same code now serves AMR, which failed such seeks with `AudioFormatException`, and Opus over a source reporting exact positions, which landed one packet late.
+- **Vorbis could not seek over a packet source other than Ogg** (`CanSeek` was false). It now seeks to the exact sample. The cost grows with the target position, because the packets before it are read (not decoded).
+
 ## [1.9.0] - 2026-12-08
 
 `RecursiveAI.OneAudio.Devices` changes only its version number. The API changes are additive.
