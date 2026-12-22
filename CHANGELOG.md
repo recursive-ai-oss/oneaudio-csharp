@@ -11,6 +11,7 @@ versions follow [Semantic Versioning](https://semver.org/) once 1.0.0 is release
 
 ### Fixed
 
+- **Decoders carry on when a packet source that ran out has packets again.** A source that is still receiving data may return false from `IPacketSource.TryReadPacket` and deliver more later: the Opus, Vorbis and Ogg FLAC decoders stayed ended after the first false, and they now ask again on the next read. A seek that runs out of packets before reaching its target (Ogg FLAC, AMR, Vorbis over another packet source) is completed by later reads instead of being cut short. The output is the same as an uninterrupted decode. Creating a decoder still needs the header packets (and, for AAC, the access units it probes) to be there.
 - **The first HE-AAC stream of a process could allocate during steady decoding**, about 1 KB, once, at the first header change that
   used a table not yet built.
 - **A device `Start` that failed in a browser left `Dispose` throwing.** Where the runtime cannot start threads, `Start` now throws a

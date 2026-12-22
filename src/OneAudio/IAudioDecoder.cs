@@ -35,7 +35,8 @@ public interface IAudioDecoder : IDisposable
     /// </summary>
     /// <param name="destination">Interleaved output. Its length should be a multiple of the channel count.</param>
     /// <returns>Frames written. May be fewer than requested (a short read is not the end); 0 means end of stream,
-    /// or that <paramref name="destination"/> holds less than one frame.</returns>
+    /// or that <paramref name="destination"/> holds less than one frame. A decoder over an <see cref="IPacketSource"/> that has no packet
+    /// for the moment also returns 0; reading again once the source has more continues the stream.</returns>
     /// <exception cref="AudioFormatException">The encoded data is invalid.</exception>
     /// <exception cref="ObjectDisposedException">The decoder was disposed.</exception>
     int Read(Span<float> destination);

@@ -96,7 +96,17 @@ public sealed class VorbisDecoder : IAudioDecoder
     private bool _ended;
     private bool _anchored;
 
-    private byte[] _previous = []; // the packet before the one being looked at during a counting seek
+    // A counting seek (SeekByCounting) that has not reached its target, -1 when none is under way. It carries on over
+    // later reads when the source has no packet for the moment.
+    private long _countTarget = -1;
+    private long _countPosition;
+    private int _countBlock;          // block size of the last packet counted, 0 before the first
+    private byte[] _previous = [];    // that packet, decoded to prime the overlap once the target's packet arrives
+    private int _previousLength;
+
+    // A later link of a chain whose comment and setup headers have not all arrived.
+    private VorbisSetup? _nextSetup;
+    private bool _nextCommentsRead;
 
     private VorbisDecoder(IPacketSource packets, AudioLimits limits, VorbisSetup setup)
     {
@@ -198,10 +208,10 @@ public sealed class VorbisDecoder : IAudioDecoder
     private static void ReadRemainingHeaders(IPacketSource packets, VorbisSetup setup, AudioLimits limits)
     {
         if (!packets.TryReadPacket(out var comment) || !comment.IsHeader)
-            throw new AudioFormatException("The Vorbis comment header is missing.");
+            throw MissingHeader(false);
         setup.ParseComments(comment.Data, limits);
         if (!packets.TryReadPacket(out var setupPacket) || !setupPacket.IsHeader)
-            throw new AudioFormatException("The Vorbis setup header is missing.");
+            throw MissingHeader(true);
         setup.ParseSetup(setupPacket.Data, limits);
     }
 
@@ -329,9 +339,16 @@ public sealed class VorbisDecoder : IAudioDecoder
     {
         _outPos = _outLen = 0;
         if (_ended) return false;
+        if (_countTarget >= 0)
+        {
+            if (!CountToTarget()) return false;
+            if (_outLen > 0) return true;
+        }
         while (true)
         {
-            if (!_packets.TryReadPacket(out var p)) { _ended = true; return false; }
+            if (_nextSetup is not null && !ContinueLink()) return false;
+            // Not latched: the source may only be waiting for more data. End trimming comes from the packets themselves.
+            if (!_packets.TryReadPacket(out var p)) return false;
             if (p.IsHeader)
             {
                 if (!BeginLinkFromHeaders(p)) { _ended = true; return false; }
@@ -393,7 +410,33 @@ public sealed class VorbisDecoder : IAudioDecoder
         catch (UnsupportedAudioFormatException) { return false; }
         // A different format ends the stream: Format cannot change while reading (see SelectRun).
         if (FormatOf(setup) != _format) return false;
-        ReadRemainingHeaders(_packets, setup, _limits);
+        _nextSetup = setup;
+        _nextCommentsRead = false;
+        return true;
+    }
+
+    /// <summary>Reads the rest of a new link's headers and switches to it. False while the source has no packet.</summary>
+    private bool ContinueLink()
+    {
+        var setup = _nextSetup!;
+        while (true)
+        {
+            if (!_packets.TryReadPacket(out var p))
+            {
+                // An Ogg file read directly has no later data: it is truncated.
+                if (_ogg is null) return false;
+                throw MissingHeader(_nextCommentsRead);
+            }
+            if (!p.IsHeader) throw MissingHeader(_nextCommentsRead);
+            if (_nextCommentsRead)
+            {
+                setup.ParseSetup(p.Data, _limits);
+                break;
+            }
+            setup.ParseComments(p.Data, _limits);
+            _nextCommentsRead = true;
+        }
+        _nextSetup = null;
         _setup = setup;
         _synth = new VorbisSynthesizer(setup);
         _channelMap = MapFor(setup.Channels);
@@ -401,6 +444,9 @@ public sealed class VorbisDecoder : IAudioDecoder
         StartLinkAt(_activeLink);
         return true;
     }
+
+    private static AudioFormatException MissingHeader(bool commentsRead) =>
+        new(commentsRead ? "The Vorbis setup header is missing." : "The Vorbis comment header is missing.");
 
     /// <inheritdoc />
     public void Seek(long frame)
@@ -427,30 +473,42 @@ public sealed class VorbisDecoder : IAudioDecoder
         _anchored = false;
         _skipFrames = 0;
         _ended = false;
-        long position = 0;
-        int previous = 0, previousLength = 0;
+        _nextSetup = null;
+        _countTarget = frame;
+        _countPosition = 0;
+        _countBlock = _previousLength = 0;
+        CountToTarget();
+    }
+
+    /// <summary>
+    /// Counts packets up to the target of a counting seek, then decodes the block that holds it. False while the source
+    /// has no packet; a later call carries on.
+    /// </summary>
+    private bool CountToTarget()
+    {
         while (_packets.TryReadPacket(out var p))
         {
             if (p.IsHeader) continue;
             int n = _setup.PeekBlockSize(p.Data);
             if (n == 0) continue;
-            long next = p.EndFrame >= 0 ? p.EndFrame : position + (previous == 0 ? 0 : previous / 4 + n / 4);
-            if (next > frame)
+            long next = p.EndFrame >= 0 ? p.EndFrame : _countPosition + (_countBlock == 0 ? 0 : _countBlock / 4 + n / 4);
+            if (next > _countTarget)
             {
-                if (previousLength > 0) _synth.Decode(_previous.AsSpan(0, previousLength));
-                _gpos = position;
-                _anchored = position > 0;
-                _skipFrames = frame - position;
+                if (_previousLength > 0) _synth.Decode(_previous.AsSpan(0, _previousLength));
+                _gpos = _countPosition;
+                _anchored = _countPosition > 0;
+                _skipFrames = _countTarget - _countPosition;
+                _countTarget = -1;
                 if (_synth.Decode(p.Data)) Emit(p);
-                return;
+                return true;
             }
-            position = next;
-            previous = n;
+            _countPosition = next;
+            _countBlock = n;
             if (_previous.Length < p.Data.Length) _previous = new byte[p.Data.Length]; // bounded by the source's packet limit
             p.Data.CopyTo(_previous);
-            previousLength = p.Data.Length;
+            _previousLength = p.Data.Length;
         }
-        _ended = true;
+        return false;
     }
 
     private void SeekCore(long frame)
@@ -459,6 +517,7 @@ public sealed class VorbisDecoder : IAudioDecoder
         _outPos = _outLen = 0;
         _pos = frame;
         _skipFrames = 0;
+        _nextSetup = null;
         if (frame >= _length)
         {
             _ended = true;

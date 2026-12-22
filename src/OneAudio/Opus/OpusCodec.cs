@@ -407,12 +407,13 @@ public sealed class OpusStreamDecoder : IAudioDecoder
         _eof = false;
     }
 
-    // Decodes packets until one yields audio to deliver. False at the end of the stream.
+    // Decodes packets until one yields audio to deliver. False at the end of the stream, or while the source has no packet.
     private bool FillBuffer()
     {
         while (!_eof)
         {
-            if (!_src.TryReadPacket(out var p)) { _eof = true; return false; }
+            // Not latched: the source may only be waiting for more data. End trimming comes from the packets themselves.
+            if (!_src.TryReadPacket(out var p)) return false;
             _limits.CheckPacketBytes(p.Data.Length);
             if (p.IsHeader)
             {
