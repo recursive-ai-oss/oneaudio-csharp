@@ -54,11 +54,31 @@ public class AmrConcealmentOracleTests
     {
         var psi = new ProcessStartInfo(exe, args) { RedirectStandardError = true, RedirectStandardOutput = true };
         using var p = Process.Start(psi)!;
+        // Both pipes are drained at once: a tool that fills one while the other is being read would never exit.
+        var errors = p.StandardError.ReadToEndAsync();
         p.StandardOutput.ReadToEnd();
-        p.StandardError.ReadToEnd();
+        errors.Wait();
         p.WaitForExit();
         Assert.Equal(0, p.ExitCode);
         return File.ReadAllBytes(outPath);
+    }
+
+    [Fact]
+    public void OracleRunDrainsAToolThatIsLoudOnStandardError()
+    {
+        Assert.SkipUnless(!OperatingSystem.IsWindows() && File.Exists("/bin/sh"), "needs /bin/sh");
+        string path = Path.GetTempFileName();
+        try
+        {
+            // A megabyte is far more than a pipe holds.
+            var run = Task.Run(() => RunOracle("/bin/sh", $"-c \"head -c 1048576 /dev/zero >&2; printf ok > '{path}'\"", path), TestContext.Current.CancellationToken);
+            Assert.True(run.Wait(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken), "the run hangs");
+            Assert.Equal("ok"u8.ToArray(), run.Result);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 
     [Theory]
