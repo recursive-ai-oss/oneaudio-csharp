@@ -44,7 +44,9 @@ public sealed class VorbisCodec : IAudioCodec
 /// </para>
 /// <para>
 /// <b>Seeking</b> is sample-accurate: the decoder finds a page at or before the target through the container, decodes
-/// from there to prime the overlap, and discards up to the target, so the result equals a linear decode.
+/// from there to prime the overlap, and discards up to the target, so the result equals a linear decode. Over any
+/// other seekable packet source the timestamps are too coarse for that, so a seek reads from the first packet and
+/// adds up block sizes without decoding: just as exact, at a cost that grows with the target position.
 /// </para>
 /// </summary>
 public sealed class VorbisDecoder : IAudioDecoder
@@ -93,6 +95,8 @@ public sealed class VorbisDecoder : IAudioDecoder
     private long _pos;
     private bool _ended;
     private bool _anchored;
+
+    private byte[] _previous = []; // the packet before the one being looked at during a counting seek
 
     private VorbisDecoder(IPacketSource packets, AudioLimits limits, VorbisSetup setup)
     {
@@ -222,7 +226,7 @@ public sealed class VorbisDecoder : IAudioDecoder
     public long PositionFrames => _pos;
 
     /// <inheritdoc />
-    public bool CanSeek => _canSeek;
+    public bool CanSeek => _canSeek || (_ogg is null && _packets.CanSeek);
 
     /// <inheritdoc />
     public bool HasNativeIntegers => false;
@@ -333,42 +337,47 @@ public sealed class VorbisDecoder : IAudioDecoder
                 if (!BeginLinkFromHeaders(p)) { _ended = true; return false; }
                 continue;
             }
-            if (!_synth.Decode(p.Data)) continue;
-            int outLen = _synth.OutLength;
-            int front = 0;
-            _gpos += outLen;
-            long end = p.EndFrame;
-            if (!_anchored && end >= 0)
-            {
-                // Unseekable stream: adopt the first position the container reports as the granule clock.
-                _gpos = end;
-                _anchored = true;
-            }
-            if (end >= 0)
-            {
-                // Follow the container's clock. Ahead of us (packets were lost): just adopt it. Behind us at the last
-                // page of the stream: the stream ends inside this packet's output (Ogg Vorbis mapping, appendix A.2).
-                if (end < _gpos && (_ogg?.PacketEndsStream ?? true))
-                {
-                    long trim = Math.Min(_gpos - end, outLen);
-                    outLen -= (int)trim;
-                }
-                _gpos = end;
-            }
-            if (_skipFrames > 0)
-            {
-                int avail = outLen - front;
-                int skip = (int)Math.Min(_skipFrames, avail);
-                front += skip;
-                _skipFrames -= skip;
-            }
-            // PacketView.DiscardEndFrames: a container-declared trim of this packet's tail, after the priming skip above.
-            outLen = (int)Math.Max(0, outLen - (long)p.DiscardEndFrames);
-            if (outLen - front <= 0) continue;
-            _outPos = front;
-            _outLen = outLen;
-            return true;
+            if (_synth.Decode(p.Data) && Emit(p)) return true;
         }
+    }
+
+    /// <summary>Applies the stream clock and the trims to the block just synthesised. False when nothing is left of it.</summary>
+    private bool Emit(PacketView p)
+    {
+        int outLen = _synth.OutLength;
+        int front = 0;
+        _gpos += outLen;
+        long end = p.EndFrame;
+        if (!_anchored && end >= 0)
+        {
+            // Unseekable stream: adopt the first position the container reports as the granule clock.
+            _gpos = end;
+            _anchored = true;
+        }
+        if (end >= 0)
+        {
+            // Follow the container's clock. Ahead of us (packets were lost): just adopt it. Behind us at the last
+            // page of the stream: the stream ends inside this packet's output (Ogg Vorbis mapping, appendix A.2).
+            if (end < _gpos && (_ogg?.PacketEndsStream ?? true))
+            {
+                long trim = Math.Min(_gpos - end, outLen);
+                outLen -= (int)trim;
+            }
+            _gpos = end;
+        }
+        if (_skipFrames > 0)
+        {
+            int avail = outLen - front;
+            int skip = (int)Math.Min(_skipFrames, avail);
+            front += skip;
+            _skipFrames -= skip;
+        }
+        // PacketView.DiscardEndFrames: a container-declared trim of this packet's tail, after the priming skip above.
+        outLen = (int)Math.Max(0, outLen - (long)p.DiscardEndFrames);
+        if (outLen - front <= 0) return false;
+        _outPos = front;
+        _outLen = outLen;
+        return true;
     }
 
     /// <summary>Handles an in-band header packet: the start of the next link of a chain. False ends the run.</summary>
@@ -397,9 +406,51 @@ public sealed class VorbisDecoder : IAudioDecoder
     public void Seek(long frame)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (!_canSeek) throw new NotSupportedException("The stream is not seekable.");
-        if (frame < 0 || frame > _length) throw new ArgumentOutOfRangeException(nameof(frame));
-        SeekCore(frame);
+        if (!CanSeek) throw new NotSupportedException("The stream is not seekable.");
+        if (frame < 0 || (_length >= 0 && frame > _length)) throw new ArgumentOutOfRangeException(nameof(frame));
+        if (_ogg is null) SeekByCounting(frame);
+        else SeekCore(frame);
+    }
+
+    /// <summary>
+    /// Seeking over a packet source other than Ogg. Its timestamps are too coarse to place Vorbis blocks to the
+    /// sample, so this reads from the first packet, adding up block sizes without decoding, and starts synthesis one
+    /// packet before the target. The cost grows with the target position.
+    /// </summary>
+    private void SeekByCounting(long frame)
+    {
+        _packets.SeekToFrame(-(long)_packets.PrimingFrames, out _);
+        _synth.Reset();
+        _outPos = _outLen = 0;
+        _pos = frame;
+        _gpos = 0;
+        _anchored = false;
+        _skipFrames = 0;
+        _ended = false;
+        long position = 0;
+        int previous = 0, previousLength = 0;
+        while (_packets.TryReadPacket(out var p))
+        {
+            if (p.IsHeader) continue;
+            int n = _setup.PeekBlockSize(p.Data);
+            if (n == 0) continue;
+            long next = p.EndFrame >= 0 ? p.EndFrame : position + (previous == 0 ? 0 : previous / 4 + n / 4);
+            if (next > frame)
+            {
+                if (previousLength > 0) _synth.Decode(_previous.AsSpan(0, previousLength));
+                _gpos = position;
+                _anchored = position > 0;
+                _skipFrames = frame - position;
+                if (_synth.Decode(p.Data)) Emit(p);
+                return;
+            }
+            position = next;
+            previous = n;
+            if (_previous.Length < p.Data.Length) _previous = new byte[p.Data.Length]; // bounded by the source's packet limit
+            p.Data.CopyTo(_previous);
+            previousLength = p.Data.Length;
+        }
+        _ended = true;
     }
 
     private void SeekCore(long frame)
