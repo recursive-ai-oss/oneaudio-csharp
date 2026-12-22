@@ -5,6 +5,7 @@ using OneAudio.Mp4;
 using OneAudio.Ogg;
 using OneAudio.Opus;
 using OneAudio.Vorbis;
+using OneAudio.Mp3;
 using Xunit;
 
 namespace OneAudio.Tests;
@@ -216,6 +217,22 @@ public class SourceResumeTests
     [InlineData("heaac/sbr-compatible.m4a")]
     [InlineData("heaac/sbrps-explicit.m4a")]
     public void AacFromMp4Resumes(string name) => CheckResume(() => Mp4PacketSource.Open(File.OpenRead(Data(name))), Aac);
+
+    [Fact]
+    public void Mp3Resumes() => CheckResume(Mp3Frames(), Mp3);
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Mp3SeekResumes(bool knowsPositions) => CheckSeekResume(Mp3Frames(knowsPositions), Mp3);
+
+    private static Func<IPacketSource> Mp3Frames(bool knowsPositions = true)
+    {
+        byte[] file = Mp3CodecTests.Encode();
+        return () => new Mp3FrameSource(file) { KnowsPositions = knowsPositions };
+    }
+
+    private static IAudioDecoder Mp3(IPacketSource s) => Mp3Codec.Instance.CreateDecoder(s, AudioLimits.Default);
 
     [Fact]
     public void AacFromAdtsResumes() => CheckResume(() => AdtsPacketSource.Open(File.OpenRead(Data("containers/aac.aac"))), Aac);
