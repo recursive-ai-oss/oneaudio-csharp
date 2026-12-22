@@ -11,6 +11,8 @@ versions follow [Semantic Versioning](https://semver.org/) once 1.0.0 is release
 
 ### Fixed
 
+- **The first HE-AAC stream of a process could allocate during steady decoding**, about 1 KB, once, at the first header change that
+  used a table not yet built.
 - **A device `Start` that failed in a browser left `Dispose` throwing.** Where the runtime cannot start threads, `Start` now throws a
   `PlatformNotSupportedException` that says to use a manual backend, the device stays unstarted, and `Dispose` is safe.
 
