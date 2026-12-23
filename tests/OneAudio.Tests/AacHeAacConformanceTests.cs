@@ -22,17 +22,6 @@ public class AacHeAacConformanceTests
     private static readonly double RmsLimit = Math.Pow(2, -15) / Math.Sqrt(12);
     private static readonly double MaxLimit = Math.Pow(2, -14);
 
-    // Two stereo streams miss the maximum bound inside one frame each (1.3e-4 and 8.0e-5; RMS over the whole stream is far
-    // inside the limit). Both frames follow a coupled-stereo frame and have a nearly silent core in their first envelope
-    // (SBR gain of 35 and more applied to it, with the compensation boost capped); the error scales with that gain and does not
-    // depend on the transient pointer, the later envelopes or the noise floor of the later envelope. Cause not found.
-    private static double MaxBound(string name) => name switch
-    {
-        "al_sbr_gh_32_2" => 1.5e-4,
-        "al_sbr_sr_16_2_fsaac08" => 1.0e-4,
-        _ => MaxLimit,
-    };
-
     public static TheoryData<string> Streams()
     {
         var d = new TheoryData<string>();
@@ -60,10 +49,9 @@ public class AacHeAacConformanceTests
             max = Math.Max(max, Math.Abs(d));
         }
         double rms = Math.Sqrt(sum / reference.Length);
-        double bound = MaxBound(name);
-        AacTestEnv.Row($"| {name} | {fmt.SampleRate} | {fmt.Channels} | {tools} | {AacTestEnv.Fmt(rms)} | {AacTestEnv.Fmt(max)} | - | {(rms <= RmsLimit && max <= bound ? (bound > MaxLimit ? "pass (documented exception)" : "pass") : "FAIL")} |");
+        AacTestEnv.Row($"| {name} | {fmt.SampleRate} | {fmt.Channels} | {tools} | {AacTestEnv.Fmt(rms)} | {AacTestEnv.Fmt(max)} | - | {(rms <= RmsLimit && max <= MaxLimit ? "pass" : "FAIL")} |");
         Assert.True(rms <= RmsLimit, $"{name}: RMS {rms.ToString("E3", CultureInfo.InvariantCulture)} exceeds the limit");
-        Assert.True(max <= bound, $"{name}: max difference {max.ToString("E3", CultureInfo.InvariantCulture)} exceeds {bound.ToString("E3", CultureInfo.InvariantCulture)}");
+        Assert.True(max <= MaxLimit, $"{name}: max difference {max.ToString("E3", CultureInfo.InvariantCulture)} exceeds {MaxLimit.ToString("E3", CultureInfo.InvariantCulture)}");
     }
 
     /// <summary>A stream whose config says nothing about SBR still decodes at the doubled rate, and is not reported as ignoring SBR.</summary>

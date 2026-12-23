@@ -9,6 +9,9 @@ internal sealed class SbrAdjuster
 {
     private const float GainCap = 1.0e10f;            // largest limiter gain (4.6.18.7.4)
     private const float BoostCap = 2.51188643f;       // +8 dB: largest compensation boost (4.6.18.7.4)
+    // 4.6.18.7.5 adds 1 to a subband's energy when it finds the gain, on the standard's QMF scale. These subbands are half
+    // that size, as in TS 26.410 (whose own constant of 1 here is too large for them).
+    private const float EnergyFloor = 0.25f;
     private const float Tiny = 1e-12f;                // keeps a zero denominator away
     private const int NeverStarts = SbrFrame.MaxEnvelopes;
 
@@ -191,7 +194,7 @@ internal sealed class SbrAdjuster
                 }
                 int c = k - baseBand;
                 float q = f.NoiseFloor[noiseOffset + noiseBand];
-                float measured = _measured[c] + 1.0f;
+                float measured = _measured[c] + EnergyFloor;
                 float noise = target * q / (1.0f + q);
                 _target[c] = target;
                 _noiseEnergy[c] = noise;
@@ -216,7 +219,7 @@ internal sealed class SbrAdjuster
         for (int band = 0; band < b.NLimiter; band++)
         {
             int lo = b.Limiter[band], hi = b.Limiter[band + 1];
-            float sumTarget = 1.0f, sumMeasured = 1.0f;
+            float sumTarget = Tiny, sumMeasured = Tiny;
             for (int k = lo; k < hi; k++) { sumTarget += _target[k]; sumMeasured += _measured[k]; }
             float maxGain = Math.Min(sumTarget / sumMeasured * limiterGain, GainCap);
             for (int k = lo; k < hi; k++)

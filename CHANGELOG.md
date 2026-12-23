@@ -54,6 +54,8 @@ versions follow [Semantic Versioning](https://semver.org/) once 1.0.0 is release
 - **HE-AAC v2 after a seek** could have the wrong stereo image until the stream sent its parametric stereo settings again. A
   seek now decodes further back first.
 - **AAC configs that declare `sbrPresentFlag` 0** were upsampled to twice the rate all the same when the stream carried SBR data.
+- **HE-AAC: a nearly silent high band got the wrong gain**, which could carry into the loud sound that followed. All SBR and
+  parametric stereo conformance streams are now within the accuracy limit.
 
 ## [1.9.1] - 2026-12-21
 
