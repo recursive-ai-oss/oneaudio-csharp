@@ -130,6 +130,7 @@ public sealed class AacDecoder : IAudioDecoder
         try
         {
             if (packets.Codec != CodecId.Aac) throw new ArgumentException("The packet source does not carry AAC.", nameof(packets));
+            limits.CheckMetadataBytes(packets.CodecConfig.Length);
             _config = AacAudioConfig.Parse(packets.CodecConfig.Span);
             _config.CheckSupported();
             int coreChannels = _config.CoreChannels;

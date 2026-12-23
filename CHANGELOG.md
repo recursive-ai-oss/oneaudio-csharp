@@ -20,6 +20,10 @@ versions follow [Semantic Versioning](https://semver.org/) once 1.0.0 is release
 
 ### Fixed
 
+- **More limits apply:** `MaxPacketBytes` to Vorbis audio packets; `MaxMetadataBytes` to the Opus identification header and the
+  AAC configuration; `MaxSetupBytes` to the Opus stream decoder's buffers. `AudioLimits` now says what each one counts.
+- **Chained Vorbis files whose links have the same setup header** share what it decodes to, so opening and playing them allocates less.
+- **Ogg page checksums are several times faster**, which matters for damaged files full of false page headers.
 - **Limits now apply where documented:** `MaxPacketBytes` to AAC, AMR, MP3 files and FLAC frames and packets; `MaxMetadataBytes`
   to FLAC STREAMINFO and the Vorbis setup header; `MaxSetupBytes` to FLAC frame buffers.
 - **A lost or damaged Ogg page leaves silence in its place** (Vorbis, Opus), so the audio that follows keeps its position and a file delivers its stated length. It was played early by the length of the loss.

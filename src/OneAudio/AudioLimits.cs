@@ -17,16 +17,22 @@ public sealed record AudioLimits
     /// <summary>Highest sample rate in Hz. Default 768000.</summary>
     public int MaxSampleRate { get; init; } = 768_000;
 
-    /// <summary>Largest single compressed packet or container page payload, in bytes. Default 4 MiB.</summary>
+    /// <summary>
+    /// Largest single compressed audio packet (without container framing such as the ADTS header) or container page payload, in
+    /// bytes. Codec header packets are held to <see cref="MaxMetadataBytes"/>. Default 4 MiB.
+    /// </summary>
     public int MaxPacketBytes { get; init; } = 4 * 1024 * 1024;
 
     /// <summary>Largest decoded block a codec may produce per call, in frames. Default 1,048,576.</summary>
     public int MaxFrameSize { get; init; } = 1 << 20;
 
-    /// <summary>Most bytes of metadata (tags, comments, header chunks) read into memory for one item. Default 1 MiB.</summary>
+    /// <summary>
+    /// Most bytes of metadata (tags, comments, header chunks, codec header packets) read into memory for one item: each header
+    /// on its own, not their sum. FLAC tag and seek table blocks over it are skipped instead of refused. Default 1 MiB.
+    /// </summary>
     public int MaxMetadataBytes { get; init; } = 1 << 20;
 
-    /// <summary>Largest codec setup structure (for example codebook tables), in bytes after expansion. Over all the links of a chained stream, setup is further held in proportion to the bytes read, starting from twice this. Default 8 MiB.</summary>
+    /// <summary>Largest codec setup structure (for example codebook tables or decoder buffers), in bytes after expansion. Over all the links of a chained stream, setup is further held in proportion to the bytes read, starting from twice this. Default 8 MiB.</summary>
     public int MaxSetupBytes { get; init; } = 8 * 1024 * 1024;
 
     /// <summary>Most chunks, pages or similar container elements walked while looking for what is needed. Default 100,000.</summary>

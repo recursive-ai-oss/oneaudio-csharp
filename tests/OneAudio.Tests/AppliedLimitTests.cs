@@ -85,6 +85,29 @@ public class AppliedLimitTests
         Refused("MaxChannels", () => _ = new OpusDecoder(48000, 2, new AudioLimits { MaxChannels = 1 }));
     }
 
+    [Fact]
+    public void PacketLimitHoldsForVorbisAudioPackets()
+    {
+        byte[] file = new VorbisStreamBuilder().BuildFile(count: 4);
+        var registry = new AudioCodecRegistry().AddOgg().AddVorbis();
+        Refused("MaxPacketBytes", () => ReadAll(AudioDecoder.Open(new MemoryStream(file), registry, new AudioLimits { MaxPacketBytes = 1 })));
+    }
+
+    [Theory]
+    [InlineData("MaxMetadataBytes")]
+    [InlineData("MaxSetupBytes")]
+    public void LimitsHoldForTheOpusStreamDecoder(string limit)
+    {
+        byte[] head = [.. "OpusHead"u8, 1, 2, 0, 0, 0x80, 0xBB, 0, 0, 0, 0, 0];
+        byte[] tags = [.. "OpusTags"u8, 0, 0, 0, 0, 0, 0, 0, 0];
+        var limits = limit == "MaxSetupBytes" ? new AudioLimits { MaxSetupBytes = 1000 } : new AudioLimits { MaxMetadataBytes = 18 };
+        Refused(limit, () => OpusCodec.Instance.CreateDecoder(new ListPacketSource(head, tags, [[0xF8, 0]], 960), limits).Dispose());
+    }
+
+    [Fact]
+    public void MetadataLimitHoldsForTheAacConfiguration() => Refused("MaxMetadataBytes", () =>
+        new AacDecoder(new AacPacketList([], [0x12, 0x10]), new AudioLimits { MaxMetadataBytes = 1 }).Dispose());
+
     private static byte[] NativeFlac()
     {
         var output = new MemoryStream();

@@ -215,6 +215,7 @@ public sealed class OpusStreamDecoder : IAudioDecoder
     {
         if (!packets.TryReadPacket(out var first) || !first.IsHeader) throw new AudioFormatException("Missing OpusHead header.");
         limits.CheckPacketBytes(first.Data.Length);
+        limits.CheckMetadataBytes(first.Data.Length);
         var head = OpusHead.Parse(first.Data, limits);
         if (!packets.TryReadPacket(out var tags) || !tags.IsHeader || tags.Data.Length < 8 || !tags.Data[..8].SequenceEqual("OpusTags"u8))
             throw new AudioFormatException("Missing OpusTags header.");
@@ -226,6 +227,8 @@ public sealed class OpusStreamDecoder : IAudioDecoder
     private void ApplyLayout()
     {
         _channels = _head.Channels;
+        // Sample buffers: one packet's output, and about 64 KiB of history and scratch per stream.
+        _limits.CheckSetupBytes(4L * MaxFrames * (_channels + 2) + 65536L * _head.StreamCount);
         _chStream = new int[_channels];
         _chInStream = new int[_channels];
         _chSlot = new int[_channels];
