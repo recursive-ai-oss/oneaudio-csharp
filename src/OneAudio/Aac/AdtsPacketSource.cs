@@ -158,6 +158,7 @@ public sealed class AdtsPacketSource : IPacketSource
         }
         int skip = h.Crc ? 2 : 0;
         long index = _next++;
+        _limits.CheckPacketBytes(rest - skip);
         packet = new PacketView(_buffer.AsSpan(skip, rest - skip), (index + 1) * FrameSamples, false, index * FrameSamples, FrameSamples);
         return true;
     }

@@ -123,6 +123,7 @@ internal sealed class VorbisSetup
     public void ParseSetup(ReadOnlySpan<byte> packet, AudioLimits limits, SetupAllowance? allowance = null)
     {
         // The allowance also covers the synthesizer built from this setup.
+        limits.CheckMetadataBytes(packet.Length);
         allowance?.Read(packet.Length);
         allowance?.SpendSynthesizer(Channels, BlockSize0, BlockSize1);
         CheckHeader(packet, 5);

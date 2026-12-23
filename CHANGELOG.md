@@ -7,6 +7,7 @@ versions follow [Semantic Versioning](https://semver.org/) once 1.0.0 is release
 
 ### Added
 
+- **`OpusDecoder(int sampleRate, int channels, AudioLimits limits)`**.
 - **MP3 from a container** (`Mp3Codec`, registered by `AddMp3`): MP3 packets from an `IPacketSource`, such as the audio track of an
   MP4 or video file, decode and seek to the exact sample. `IPacketSource.PrimingFrames` is all that is trimmed from the start.
 - **Pitch-preserving time stretch** (`OneAudio.TimeStretching.TimeStretcher`, `TimeStretcherOptions`): changes the playback speed of a stream of interleaved float audio from 1/16 to 16 times without changing its pitch (waveform similarity overlap-add; best from 0.5 to 2 times). The rate can change while running; at exactly 1 the output is the input; every output frame maps to a source position, for use as a playback clock; channels are cut together so they stay in phase; attacks such as consonant bursts and drum hits are kept whole and not repeated; processing does not allocate.
@@ -17,6 +18,8 @@ versions follow [Semantic Versioning](https://semver.org/) once 1.0.0 is release
 
 ### Fixed
 
+- **Limits now apply where documented:** `MaxPacketBytes` to AAC, AMR, MP3 files and FLAC frames and packets; `MaxMetadataBytes`
+  to FLAC STREAMINFO and the Vorbis setup header; `MaxSetupBytes` to FLAC frame buffers.
 - **Decoder setup in chained streams is bounded** in proportion to the bytes read (see `AudioLimits.MaxSetupBytes`), and links of
   the same shape share their buffers.
 - **Decoders carry on when a packet source that ran out has packets again.** A source that is still receiving data may return false from `IPacketSource.TryReadPacket` and deliver more later: the Opus, Vorbis and Ogg FLAC decoders stayed ended after the first false, and they now ask again on the next read. A seek that runs out of packets before reaching its target (Ogg FLAC, AMR, Vorbis over another packet source) is completed by later reads instead of being cut short. The output is the same as an uninterrupted decode. Creating a decoder still needs the header packets (and, for AAC, the access units it probes) to be there.

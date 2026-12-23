@@ -94,9 +94,15 @@ public sealed class FlacDecoder : IAudioDecoder
         _ogg = packets as OggPacketSource;
         _stream = stream;
         _leaveOpen = leaveOpen;
+        CheckBuffers(si, si.MaxBlockSize);
         _fd = new FlacFrameDecoder(si);
         ApplyStreamInfo(si);
     }
+
+    // The frame decoder holds a block of samples per channel, and wider working buffers for streams above 24 bits.
+    private static long BufferBytes(FlacStreamInfo si, int capacity) => (4L * si.Channels + (si.BitsPerSample > 24 ? 20 : 0)) * capacity;
+
+    private void CheckBuffers(FlacStreamInfo si, int capacity) => _limits.CheckSetupBytes(BufferBytes(si, capacity));
 
     private void ApplyStreamInfo(FlacStreamInfo si)
     {
@@ -307,7 +313,9 @@ public sealed class FlacDecoder : IAudioDecoder
         {
             // Buffers that grow at least double.
             int needed = Math.Max(capacity, si.MaxBlockSize);
-            if (needed > _fd.Capacity && _fd.Channels.Length == si.Channels) needed = Math.Max(needed, Math.Min(2 * _fd.Capacity, 65535));
+            CheckBuffers(si, needed);
+            int doubled = Math.Min(2 * _fd.Capacity, 65535);
+            if (needed > _fd.Capacity && needed < doubled && _fd.Channels.Length == si.Channels && BufferBytes(si, doubled) <= _limits.MaxSetupBytes) needed = doubled;
             _fd = new FlacFrameDecoder(si, needed);
         }
     }
@@ -518,6 +526,7 @@ public sealed class FlacDecoder : IAudioDecoder
                 }
                 // Audio past the declared sample count (possible only in a damaged stream) is not delivered.
                 if (!_positionFromHeader && _si.TotalSamples > 0 && start - _linkBase >= _si.TotalSamples) { _ended = true; return false; }
+                _limits.CheckPacketBytes(pkt.Data.Length);
                 if (_fd.Decode(pkt.Data, out h, out used) == FlacFrameStatus.NeedMore)
                     throw new AudioFormatException("Truncated FLAC frame.");
                 discard = pkt.DiscardEndFrames;
@@ -559,6 +568,8 @@ public sealed class FlacDecoder : IAudioDecoder
             while (avail < io.Hint && !io.Eof) { io.Fill(); avail = io.Available; }
             if (avail == 0) { h = default; used = 0; return false; }
             var st = _fd.Decode(io.Peek(avail), out h, out used);
+            // A native frame has no declared length: it is as long as what was decoded, or longer than all that is buffered.
+            _limits.CheckPacketBytes(st == FlacFrameStatus.Ok ? used : avail + 1);
             if (st == FlacFrameStatus.Ok) { io.Consume(used); io.NoteFrame(used); return true; }
             if (io.Eof) throw new AudioFormatException("Truncated FLAC frame.");
             // Ask for a good deal more before retrying, so a source that returns a few bytes per read does not cost a decode per read.
