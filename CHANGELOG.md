@@ -5,6 +5,23 @@ versions follow [Semantic Versioning](https://semver.org/) once 1.0.0 is release
 
 ## [Unreleased]
 
+### Added
+
+- **MP3 from a container** (`Mp3Codec`, registered by `AddMp3`): MP3 packets from an `IPacketSource`, such as the audio track of an
+  MP4 or video file, decode and seek to the exact sample. `IPacketSource.PrimingFrames` is all that is trimmed from the start.
+
+### Changed
+
+- Package validation compares against 1.9.1.
+
+### Fixed
+
+- **Decoders carry on when a packet source that ran out has packets again.** A source that is still receiving data may return false from `IPacketSource.TryReadPacket` and deliver more later: the Opus, Vorbis and Ogg FLAC decoders stayed ended after the first false, and they now ask again on the next read. A seek that runs out of packets before reaching its target (Ogg FLAC, AMR, Vorbis over another packet source) is completed by later reads instead of being cut short. The output is the same as an uninterrupted decode. Creating a decoder still needs the header packets (and, for AAC, the access units it probes) to be there.
+- **The first HE-AAC stream of a process could allocate during steady decoding**, about 1 KB, once, at the first header change that
+  used a table not yet built.
+- **A device `Start` that failed in a browser left `Dispose` throwing.** Where the runtime cannot start threads, `Start` now throws a
+  `PlatformNotSupportedException` that says to use a manual backend, the device stays unstarted, and `Dispose` is safe.
+
 ## [1.9.1] - 2026-12-21
 
 Seek fixes for audio read through an `IPacketSource`, such as the audio track of a video file. No API changes. `RecursiveAI.OneAudio.Devices` changes only its version number.

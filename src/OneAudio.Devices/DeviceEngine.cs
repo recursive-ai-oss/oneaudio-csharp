@@ -542,6 +542,9 @@ internal sealed class DeviceEngine : IDeviceEngine, IDisposable
 
     // ------------------------------------------------------------------ control (any thread, short lock)
 
+    /// <summary>Starts the supervisor thread; a test replaces it to act out a runtime without threads.</summary>
+    internal Action<Thread> StartThread { get; set; } = static thread => thread.Start();
+
     public void Start()
     {
         lock (_lifecycle)
@@ -557,8 +560,20 @@ internal sealed class DeviceEngine : IDeviceEngine, IDisposable
             TryOpenLocked(_requestedId);
             if (!_backend.IsManual)
             {
-                _thread = new Thread(SupervisorLoop) { IsBackground = true, Name = "oneaudio-device" };
-                _thread.Start();
+                var thread = new Thread(SupervisorLoop) { IsBackground = true, Name = "oneaudio-device" };
+                try
+                {
+                    StartThread(thread);
+                }
+                catch (PlatformNotSupportedException e)
+                {
+                    _started = false;
+                    CloseStreamLocked();
+                    throw new PlatformNotSupportedException(
+                        "This runtime cannot start threads, as a browser cannot by default. Use a backend whose IsManual is true (ManualBackend, or your own) and call Advance.", e);
+                }
+
+                _thread = thread; // only a started thread: Dispose joins it
             }
         }
     }

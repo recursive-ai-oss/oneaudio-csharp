@@ -76,6 +76,9 @@ public sealed class FlacDecoder : IAudioDecoder
     private long _blockStart;
     private int _blockLen;
     private int _blockPos;
+    private long _seekTarget = -1; // a seek still waiting for packets, else -1
+    private FlacStreamInfo? _nextLink; // a later link of a chain whose headers have not all arrived
+    private int _nextLinkHeaders;
     // PacketView.DiscardEndFrames of the current block: its last frames are decoded but not delivered. The block still spans
     // _blockLen frames on the timeline, so the next block starts where the container's frame numbering says.
     private int _blockDiscard;
@@ -132,7 +135,7 @@ public sealed class FlacDecoder : IAudioDecoder
     public long LengthFrames => _runLength >= 0 ? _runLength : _si.TotalSamples > 0 ? _si.TotalSamples : Math.Max(_packets?.LengthFrames ?? -1, -1);
 
     /// <inheritdoc />
-    public long PositionFrames => _blockStart + _blockPos;
+    public long PositionFrames => _seekTarget >= 0 ? _seekTarget : _blockStart + _blockPos;
 
     /// <inheritdoc />
     public bool CanSeek => _packets is not null ? _packets.CanSeek : _stream!.CanSeek;
@@ -224,13 +227,20 @@ public sealed class FlacDecoder : IAudioDecoder
     {
         for (int i = 0; i < count; i++)
         {
-            if (!_packets!.TryReadPacket(out var p)) throw new AudioFormatException("Ogg FLAC stream ends inside its headers.");
-            if (p.Data.Length < 4) throw new AudioFormatException("Truncated FLAC metadata packet.");
-            int type = p.Data[0] & 0x7F;
-            int len = (p.Data[1] << 16) | (p.Data[2] << 8) | p.Data[3];
-            if (len != p.Data.Length - 4) throw new AudioFormatException("FLAC metadata packet length mismatch.");
-            if (readComments && type == 4 && !_haveComments && len <= _limits.MaxMetadataBytes) ParseVorbisComment(p.Data[4..]);
+            if (!_packets!.TryReadPacket(out var p)) throw EndsInHeaders();
+            int type = CheckMetadataPacket(p.Data);
+            if (readComments && type == 4 && !_haveComments && p.Data.Length - 4 <= _limits.MaxMetadataBytes) ParseVorbisComment(p.Data[4..]);
         }
+    }
+
+    private static AudioFormatException EndsInHeaders() => new("Ogg FLAC stream ends inside its headers.");
+
+    /// <summary>Validates a metadata block packet and returns its block type.</summary>
+    private static int CheckMetadataPacket(ReadOnlySpan<byte> d)
+    {
+        if (d.Length < 4) throw new AudioFormatException("Truncated FLAC metadata packet.");
+        if (((d[1] << 16) | (d[2] << 8) | d[3]) != d.Length - 4) throw new AudioFormatException("FLAC metadata packet length mismatch.");
+        return d[0] & 0x7F;
     }
 
     // ---- Chains (Ogg FLAC) ----------------------------------------------------------------------------
@@ -297,14 +307,25 @@ public sealed class FlacDecoder : IAudioDecoder
     }
 
     /// <summary>
-    /// A header packet in the middle of a stream starts the next link. Returns false when its format differs, which ends the
-    /// stream (<see cref="Format"/> cannot change while reading; <see cref="SelectRun"/> reaches other runs).
+    /// A header packet in the middle of a stream starts the next link; this reads the rest of its headers and switches to it.
+    /// False while the source has no packet, and when the link's format differs, which ends the stream
+    /// (<see cref="Format"/> cannot change while reading; <see cref="SelectRun"/> reaches other runs).
     /// </summary>
-    private bool StartLink(ReadOnlySpan<byte> identification, long runPosition)
+    private bool ContinueLink(long runPosition)
     {
-        var si = ParseIdentification(identification, _limits, out int headers);
-        ReadMetadataPackets(headers, readComments: false);
-        if (!SameFormat(si, _si)) return false;
+        for (; _nextLinkHeaders > 0; _nextLinkHeaders--)
+        {
+            if (!_packets!.TryReadPacket(out var p))
+            {
+                // An Ogg file read directly has no later data: it is truncated.
+                if (_ogg is null) return false;
+                throw EndsInHeaders();
+            }
+            CheckMetadataPacket(p.Data);
+        }
+        var si = _nextLink!;
+        _nextLink = null;
+        if (!SameFormat(si, _si)) { _ended = true; return false; }
         UseLink(si, _fd.Capacity);
         // Seekable sources know each link's place in the run; otherwise links follow each other without gaps.
         int link = _ogg?.CurrentLink ?? 0;
@@ -477,11 +498,16 @@ public sealed class FlacDecoder : IAudioDecoder
         {
             while (true)
             {
-                if (!_packets.TryReadPacket(out var pkt)) { _ended = true; return false; }
+                if (_nextLink is not null)
+                {
+                    if (!ContinueLink(start)) return false;
+                    start = _blockStart;
+                }
+                // Not latched: the source may only be waiting for more data.
+                if (!_packets.TryReadPacket(out var pkt)) return false;
                 if (pkt.IsHeader)
                 {
-                    if (!StartLink(pkt.Data, start)) { _ended = true; return false; }
-                    start = _blockStart;
+                    _nextLink = ParseIdentification(pkt.Data, _limits, out _nextLinkHeaders);
                     continue;
                 }
                 // Audio past the declared sample count (possible only in a damaged stream) is not delivered.
@@ -543,6 +569,7 @@ public sealed class FlacDecoder : IAudioDecoder
         ObjectDisposedException.ThrowIf(_disposed, this);
         int ch = _format.Channels;
         int frames = destination.Length / ch;
+        if (_seekTarget >= 0 && !DiscardTo(_seekTarget)) return 0;
         int done = 0;
         float scale = _scale;
         while (done < frames)
@@ -587,6 +614,7 @@ public sealed class FlacDecoder : IAudioDecoder
         ObjectDisposedException.ThrowIf(_disposed, this);
         int ch = _format.Channels;
         int frames = destination.Length / ch;
+        if (_seekTarget >= 0 && !DiscardTo(_seekTarget)) return 0;
         int done = 0;
         int shift = _shift;
         while (done < frames)
@@ -639,6 +667,8 @@ public sealed class FlacDecoder : IAudioDecoder
 
     private void SeekCore(long frame)
     {
+        _seekTarget = -1;
+        _nextLink = null;
         if (_packets is not null)
         {
             long fileFrame = frame;
@@ -671,8 +701,11 @@ public sealed class FlacDecoder : IAudioDecoder
         DiscardTo(frame);
     }
 
-    /// <summary>Decodes forward until the frame holding <paramref name="target"/> and positions inside it.</summary>
-    private void DiscardTo(long target)
+    /// <summary>
+    /// Decodes forward until the frame holding <paramref name="target"/> and positions inside it. False when the source ran
+    /// out of packets first; the target is then kept for the next read.
+    /// </summary>
+    private bool DiscardTo(long target)
     {
         while (true)
         {
@@ -680,9 +713,15 @@ public sealed class FlacDecoder : IAudioDecoder
             {
                 if (target < _blockStart) throw new AudioFormatException("FLAC seek landed after its target.");
                 _blockPos = (int)(target - _blockStart);
-                return;
+                _seekTarget = -1;
+                return true;
             }
-            if (!NextFrame()) return; // end of stream: position is the end
+            if (!NextFrame())
+            {
+                // End of stream: position is the end.
+                _seekTarget = _ended ? -1 : target;
+                return _ended;
+            }
         }
     }
 

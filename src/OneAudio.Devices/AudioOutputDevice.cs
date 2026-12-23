@@ -158,6 +158,7 @@ public sealed class AudioOutputDevice : IDisposable
     /// keeps rendering silently at real-time pace and retries twice a second (see <see cref="LastError"/>). Does nothing if already started.
     /// </summary>
     /// <exception cref="ObjectDisposedException">The output was disposed.</exception>
+    /// <exception cref="PlatformNotSupportedException">The backend is not manual and the runtime cannot start threads (a browser).</exception>
     public void Start() => _engine.Start();
 
     /// <summary>

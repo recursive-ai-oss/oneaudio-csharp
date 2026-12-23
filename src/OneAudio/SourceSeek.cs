@@ -37,15 +37,18 @@ internal struct SourceSeek
         long tolerance = rate / 1000 + 1; // containers round timestamps to as much as a millisecond
         long length = source.LengthFrames;
         int scale = source.TimeScale;
+        bool haveOrigin = _asked;
         if (!_asked)
         {
             // Where the source puts the first packet shows whether its timeline starts late.
             source.SeekToFrame(lowest, out long origin);
-            if (scale > 0 && TryPeekTime(source, out _firstTime))
+            bool peeked = scale > 0 && TryPeekTime(source, out _firstTime);
+            if (peeked)
                 _shift = Math.Max(0, Frames(_firstTime, rate, scale));
             else if (Known(origin, lowest - tolerance, length) && origin - lowest > tolerance)
                 _shift = origin - lowest;
-            _asked = true;
+            // A source still waiting for its first packet is asked again at the next seek.
+            _asked = haveOrigin = peeked || scale <= 0;
         }
 
         start = lowest;
@@ -56,7 +59,7 @@ internal struct SourceSeek
 
         long at;
         long time = 0;
-        bool timed = scale > 0 && TryPeekTime(source, out time) && (time != 0 || _firstTime != 0);
+        bool timed = haveOrigin && scale > 0 && TryPeekTime(source, out time) && (time != 0 || _firstTime != 0);
         if (scale > 0) source.SeekToFrame(ask, out _); // give back the packet just looked at
         if (timed)
         {
