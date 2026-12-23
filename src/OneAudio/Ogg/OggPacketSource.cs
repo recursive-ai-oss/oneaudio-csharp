@@ -88,6 +88,8 @@ public sealed class OggPacketSource : IPacketSource
     private bool _haveSeq;
     private bool _dropLeading;
     private int _skipPackets;
+    private bool _audioSeen;          // an audio packet of this link (or since a seek) has been returned
+    private bool _pageLost;           // a page went missing after that, and no audio packet has been returned since
 
     // Packet assembly across pages.
     private byte[] _asm = new byte[4096];
@@ -168,6 +170,36 @@ public sealed class OggPacketSource : IPacketSource
     /// marked end-of-stream, that is, the last packet of its link. Codecs use it to apply end-of-stream trimming only there.
     /// </summary>
     public bool PacketEndsStream => _lastPacketEndsStream;
+
+    /// <summary>
+    /// True when pages were lost (missing or failing their checksum) between the audio packet most recently returned and the
+    /// one before it. A codec then places it by <see cref="PageGranule"/> and the durations of the packets still on the page.
+    /// </summary>
+    internal bool PacketFollowsGap { get; private set; }
+
+    /// <summary>The granule position of the page the last returned packet finished on: where its last packet ends.</summary>
+    internal long PageGranule => _pgGranule;
+
+    /// <summary>Starts a walk over the packets that finish on the current page after the last returned one.</summary>
+    internal (int Segment, int Offset) RestOfPage => (_seg, _bodyOff);
+
+    /// <summary>The next packet of such a walk. It stays unread: <see cref="TryReadPacket"/> returns it in its turn.</summary>
+    internal bool TryPeekPacket(ref (int Segment, int Offset) at, out ReadOnlySpan<byte> data)
+    {
+        var page = _reader.LastPageBytes;
+        int bytes = 0;
+        for (int i = at.Segment; i < _nseg; i++)
+        {
+            int lace = page[27 + i];
+            bytes += lace;
+            if (lace == 255) continue;
+            data = page.Slice(27 + _nseg + at.Offset, bytes);
+            at = (i + 1, at.Offset + bytes);
+            return true;
+        }
+        data = default;
+        return false;
+    }
 
     /// <summary>Describes a link.</summary>
     /// <param name="index">0 to <see cref="LinkCount"/> - 1.</param>
@@ -264,6 +296,13 @@ public sealed class OggPacketSource : IPacketSource
             bool header = ClassifyHeader(data, out bool lastHeader);
             if (lastHeader) _dropRestOfPage = true;
             _packetIndexInLink++;
+            PacketFollowsGap = false;
+            if (!header)
+            {
+                PacketFollowsGap = _pageLost;
+                _pageLost = false;
+                _audioSeen = true;
+            }
             packet = new PacketView(data, end, header);
             return true;
         }
@@ -347,6 +386,9 @@ public sealed class OggPacketSource : IPacketSource
         _flacHeadersLeft = 0;
         _dropRestOfPage = false;
         _ended = false;
+        _audioSeen = false;
+        _pageLost = false;
+        PacketFollowsGap = false;
     }
 
     private void InitFirstLink()
@@ -389,6 +431,8 @@ public sealed class OggPacketSource : IPacketSource
             // A page went missing: whatever packet was being assembled is lost.
             _asmLen = 0;
             _asmPending = false;
+            // A loss before the first audio packet cannot be told from a stream that starts late (RFC 7845 section 4.5).
+            _pageLost |= _audioSeen;
         }
         _haveSeq = true;
         _expectSeq = pg.Sequence + 1;

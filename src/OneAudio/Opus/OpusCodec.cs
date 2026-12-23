@@ -144,6 +144,8 @@ public sealed class OpusStreamDecoder : IAudioDecoder
     private long _position;
     private bool _eof;
     private bool _disposed;
+    private long _silence;       // frames of silence still to deliver in place of lost pages
+    private long _filled;        // silence inserted since the link or seek began
     private SourceSeek _landing;
     private const int ShortestFrame = 120; // 2.5 ms at 48 kHz; every Opus packet is a multiple of it
 
@@ -311,6 +313,7 @@ public sealed class OpusStreamDecoder : IAudioDecoder
         // RFC 7845 section 5.2: gain is a Q7.8 dB value applied to the output.
         _gain = _head.OutputGainQ8 == 0 ? 1f : (float)Math.Pow(10.0, _head.OutputGainQ8 / (20.0 * 256.0));
         _bufPos = _bufCount = 0;
+        _silence = _filled = 0;
     }
 
     // Speaker bits in the Vorbis channel order of RFC 7845 section 5.1.1.2 / Vorbis I section 4.3.9.
@@ -345,7 +348,19 @@ public sealed class OpusStreamDecoder : IAudioDecoder
         int done = 0;
         while (done < want)
         {
-            if (_bufPos >= _bufCount && !FillBuffer()) break;
+            if (_silence > 0)
+            {
+                int quiet = (int)Math.Min(want - done, _silence);
+                destination.Slice(done * _channels, quiet * _channels).Clear();
+                _silence -= quiet;
+                done += quiet;
+                continue;
+            }
+            if (_bufPos >= _bufCount)
+            {
+                if (!FillBuffer()) break;
+                continue;
+            }
             int n = Math.Min(want - done, _bufCount - _bufPos);
             _decoded.AsSpan(_bufPos * _channels, n * _channels).CopyTo(destination.Slice(done * _channels));
             _bufPos += n;
@@ -395,6 +410,7 @@ public sealed class OpusStreamDecoder : IAudioDecoder
         long startInLink = start - info.StartFrame;
         foreach (var s in _streams) s.Reset();
         _bufPos = _bufCount = 0;
+        _silence = _filled = 0;
         _granule = 0;
         _discardUntil = target;
         // A start of 0 means the first packet is decoded from the link start; otherwise the container reports the
@@ -436,6 +452,7 @@ public sealed class OpusStreamDecoder : IAudioDecoder
                 continue;
             }
 
+            if (!_seeked && _ogg is { PacketFollowsGap: true }) BridgeGap(p.Data);
             int n = DecodePacket(p.Data);
             long g1 = _granule + n;
             if (_seeked)
@@ -455,12 +472,43 @@ public sealed class OpusStreamDecoder : IAudioDecoder
             end = (int)Math.Max(0, end - (long)p.DiscardEndFrames);
             _granule = g1;
             long keepFrom = Math.Clamp(Math.Max(_head.PreSkip, _discardUntil) - g0, 0, n);
-            if (keepFrom >= end) continue;
+            if (keepFrom >= end)
+            {
+                if (_silence > 0) return true; // ahead of whatever the next packet holds
+                continue;
+            }
             _bufPos = (int)keepFrom;
             _bufCount = end;
             return true;
         }
         return false;
+    }
+
+    // The first packet after lost pages. The page's position and the durations of the packets on it say where this one
+    // starts; silence covers the hole, and the streams start afresh.
+    private void BridgeGap(ReadOnlySpan<byte> packet)
+    {
+        var ogg = _ogg!;
+        long start = ogg.PageGranule;
+        if (start < 0) return;
+        start -= DurationOf(packet);
+        var at = ogg.RestOfPage;
+        while (ogg.TryPeekPacket(ref at, out var next)) start -= DurationOf(next);
+        long missing = OggGap.Fill(start - _granule, 48000, ref _filled);
+        if (missing == 0) return;
+        _silence = missing - Math.Clamp(Math.Max(_head.PreSkip, _discardUntil) - _granule, 0, missing);
+        _granule = start;
+        foreach (var s in _streams) s.Reset();
+    }
+
+    // 48 kHz samples in a packet (RFC 6716 section 3.1). The streams of a multistream packet last equally long, so the
+    // first one's TOC speaks for all; an unusable packet counts as nothing.
+    private static long DurationOf(ReadOnlySpan<byte> data)
+    {
+        if (data.IsEmpty) return 0;
+        int code = data[0] & 3;
+        int count = code == 0 ? 1 : code < 3 ? 2 : data.Length > 1 ? data[1] & 63 : 0;
+        return Math.Min(count * OpusPacket.SamplesPerFrame(data[0], 48000), MaxFrames);
     }
 
     // Decodes one Ogg packet (all streams of a multistream packet) into _decoded, returns frames.
