@@ -22,6 +22,11 @@ versions follow [Semantic Versioning](https://semver.org/) once 1.0.0 is release
   used a table not yet built.
 - **A device `Start` that failed in a browser left `Dispose` throwing.** Where the runtime cannot start threads, `Start` now throws a
   `PlatformNotSupportedException` that says to use a manual backend, the device stays unstarted, and `Dispose` is safe.
+- **MP3 with a damaged frame header** also lost the intact frame before it, and everything after came early. The intact frame
+  is now kept and silence stands in for what is lost.
+- **MP3 files that change sampling rate or MPEG version** (two files joined) lost the last frame of the first part and ended
+  without an error. `Read` now returns all of the first part and then throws `UnsupportedAudioFormatException`.
+- **MP3 with an APE tag that has only a footer** lost its last frame.
 
 ## [1.9.1] - 2026-12-21
 
