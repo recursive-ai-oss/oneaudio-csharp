@@ -44,7 +44,9 @@ public sealed class VorbisCodec : IAudioCodec
 /// </para>
 /// <para>
 /// <b>Seeking</b> is sample-accurate: the decoder finds a page at or before the target through the container, decodes
-/// from there to prime the overlap, and discards up to the target, so the result equals a linear decode.
+/// from there to prime the overlap, and discards up to the target, so the result equals a linear decode. Over any
+/// other seekable packet source the timestamps are too coarse for that, so a seek reads from the first packet and
+/// adds up block sizes without decoding: just as exact, at a cost that grows with the target position.
 /// </para>
 /// </summary>
 public sealed class VorbisDecoder : IAudioDecoder
@@ -93,6 +95,18 @@ public sealed class VorbisDecoder : IAudioDecoder
     private long _pos;
     private bool _ended;
     private bool _anchored;
+
+    // A counting seek (SeekByCounting) that has not reached its target, -1 when none is under way. It carries on over
+    // later reads when the source has no packet for the moment.
+    private long _countTarget = -1;
+    private long _countPosition;
+    private int _countBlock;          // block size of the last packet counted, 0 before the first
+    private byte[] _previous = [];    // that packet, decoded to prime the overlap once the target's packet arrives
+    private int _previousLength;
+
+    // A later link of a chain whose comment and setup headers have not all arrived.
+    private VorbisSetup? _nextSetup;
+    private bool _nextCommentsRead;
 
     private VorbisDecoder(IPacketSource packets, AudioLimits limits, VorbisSetup setup)
     {
@@ -194,10 +208,10 @@ public sealed class VorbisDecoder : IAudioDecoder
     private static void ReadRemainingHeaders(IPacketSource packets, VorbisSetup setup, AudioLimits limits)
     {
         if (!packets.TryReadPacket(out var comment) || !comment.IsHeader)
-            throw new AudioFormatException("The Vorbis comment header is missing.");
+            throw MissingHeader(false);
         setup.ParseComments(comment.Data, limits);
         if (!packets.TryReadPacket(out var setupPacket) || !setupPacket.IsHeader)
-            throw new AudioFormatException("The Vorbis setup header is missing.");
+            throw MissingHeader(true);
         setup.ParseSetup(setupPacket.Data, limits);
     }
 
@@ -222,7 +236,7 @@ public sealed class VorbisDecoder : IAudioDecoder
     public long PositionFrames => _pos;
 
     /// <inheritdoc />
-    public bool CanSeek => _canSeek;
+    public bool CanSeek => _canSeek || (_ogg is null && _packets.CanSeek);
 
     /// <inheritdoc />
     public bool HasNativeIntegers => false;
@@ -325,50 +339,62 @@ public sealed class VorbisDecoder : IAudioDecoder
     {
         _outPos = _outLen = 0;
         if (_ended) return false;
+        if (_countTarget >= 0)
+        {
+            if (!CountToTarget()) return false;
+            if (_outLen > 0) return true;
+        }
         while (true)
         {
-            if (!_packets.TryReadPacket(out var p)) { _ended = true; return false; }
+            if (_nextSetup is not null && !ContinueLink()) return false;
+            // Not latched: the source may only be waiting for more data. End trimming comes from the packets themselves.
+            if (!_packets.TryReadPacket(out var p)) return false;
             if (p.IsHeader)
             {
                 if (!BeginLinkFromHeaders(p)) { _ended = true; return false; }
                 continue;
             }
-            if (!_synth.Decode(p.Data)) continue;
-            int outLen = _synth.OutLength;
-            int front = 0;
-            _gpos += outLen;
-            long end = p.EndFrame;
-            if (!_anchored && end >= 0)
-            {
-                // Unseekable stream: adopt the first position the container reports as the granule clock.
-                _gpos = end;
-                _anchored = true;
-            }
-            if (end >= 0)
-            {
-                // Follow the container's clock. Ahead of us (packets were lost): just adopt it. Behind us at the last
-                // page of the stream: the stream ends inside this packet's output (Ogg Vorbis mapping, appendix A.2).
-                if (end < _gpos && (_ogg?.PacketEndsStream ?? true))
-                {
-                    long trim = Math.Min(_gpos - end, outLen);
-                    outLen -= (int)trim;
-                }
-                _gpos = end;
-            }
-            if (_skipFrames > 0)
-            {
-                int avail = outLen - front;
-                int skip = (int)Math.Min(_skipFrames, avail);
-                front += skip;
-                _skipFrames -= skip;
-            }
-            // PacketView.DiscardEndFrames: a container-declared trim of this packet's tail, after the priming skip above.
-            outLen = (int)Math.Max(0, outLen - (long)p.DiscardEndFrames);
-            if (outLen - front <= 0) continue;
-            _outPos = front;
-            _outLen = outLen;
-            return true;
+            if (_synth.Decode(p.Data) && Emit(p)) return true;
         }
+    }
+
+    /// <summary>Applies the stream clock and the trims to the block just synthesised. False when nothing is left of it.</summary>
+    private bool Emit(PacketView p)
+    {
+        int outLen = _synth.OutLength;
+        int front = 0;
+        _gpos += outLen;
+        long end = p.EndFrame;
+        if (!_anchored && end >= 0)
+        {
+            // Unseekable stream: adopt the first position the container reports as the granule clock.
+            _gpos = end;
+            _anchored = true;
+        }
+        if (end >= 0)
+        {
+            // Follow the container's clock. Ahead of us (packets were lost): just adopt it. Behind us at the last
+            // page of the stream: the stream ends inside this packet's output (Ogg Vorbis mapping, appendix A.2).
+            if (end < _gpos && (_ogg?.PacketEndsStream ?? true))
+            {
+                long trim = Math.Min(_gpos - end, outLen);
+                outLen -= (int)trim;
+            }
+            _gpos = end;
+        }
+        if (_skipFrames > 0)
+        {
+            int avail = outLen - front;
+            int skip = (int)Math.Min(_skipFrames, avail);
+            front += skip;
+            _skipFrames -= skip;
+        }
+        // PacketView.DiscardEndFrames: a container-declared trim of this packet's tail, after the priming skip above.
+        outLen = (int)Math.Max(0, outLen - (long)p.DiscardEndFrames);
+        if (outLen - front <= 0) return false;
+        _outPos = front;
+        _outLen = outLen;
+        return true;
     }
 
     /// <summary>Handles an in-band header packet: the start of the next link of a chain. False ends the run.</summary>
@@ -384,7 +410,33 @@ public sealed class VorbisDecoder : IAudioDecoder
         catch (UnsupportedAudioFormatException) { return false; }
         // A different format ends the stream: Format cannot change while reading (see SelectRun).
         if (FormatOf(setup) != _format) return false;
-        ReadRemainingHeaders(_packets, setup, _limits);
+        _nextSetup = setup;
+        _nextCommentsRead = false;
+        return true;
+    }
+
+    /// <summary>Reads the rest of a new link's headers and switches to it. False while the source has no packet.</summary>
+    private bool ContinueLink()
+    {
+        var setup = _nextSetup!;
+        while (true)
+        {
+            if (!_packets.TryReadPacket(out var p))
+            {
+                // An Ogg file read directly has no later data: it is truncated.
+                if (_ogg is null) return false;
+                throw MissingHeader(_nextCommentsRead);
+            }
+            if (!p.IsHeader) throw MissingHeader(_nextCommentsRead);
+            if (_nextCommentsRead)
+            {
+                setup.ParseSetup(p.Data, _limits);
+                break;
+            }
+            setup.ParseComments(p.Data, _limits);
+            _nextCommentsRead = true;
+        }
+        _nextSetup = null;
         _setup = setup;
         _synth = new VorbisSynthesizer(setup);
         _channelMap = MapFor(setup.Channels);
@@ -393,13 +445,70 @@ public sealed class VorbisDecoder : IAudioDecoder
         return true;
     }
 
+    private static AudioFormatException MissingHeader(bool commentsRead) =>
+        new(commentsRead ? "The Vorbis setup header is missing." : "The Vorbis comment header is missing.");
+
     /// <inheritdoc />
     public void Seek(long frame)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (!_canSeek) throw new NotSupportedException("The stream is not seekable.");
-        if (frame < 0 || frame > _length) throw new ArgumentOutOfRangeException(nameof(frame));
-        SeekCore(frame);
+        if (!CanSeek) throw new NotSupportedException("The stream is not seekable.");
+        if (frame < 0 || (_length >= 0 && frame > _length)) throw new ArgumentOutOfRangeException(nameof(frame));
+        if (_ogg is null) SeekByCounting(frame);
+        else SeekCore(frame);
+    }
+
+    /// <summary>
+    /// Seeking over a packet source other than Ogg. Its timestamps are too coarse to place Vorbis blocks to the
+    /// sample, so this reads from the first packet, adding up block sizes without decoding, and starts synthesis one
+    /// packet before the target. The cost grows with the target position.
+    /// </summary>
+    private void SeekByCounting(long frame)
+    {
+        _packets.SeekToFrame(-(long)_packets.PrimingFrames, out _);
+        _synth.Reset();
+        _outPos = _outLen = 0;
+        _pos = frame;
+        _gpos = 0;
+        _anchored = false;
+        _skipFrames = 0;
+        _ended = false;
+        _nextSetup = null;
+        _countTarget = frame;
+        _countPosition = 0;
+        _countBlock = _previousLength = 0;
+        CountToTarget();
+    }
+
+    /// <summary>
+    /// Counts packets up to the target of a counting seek, then decodes the block that holds it. False while the source
+    /// has no packet; a later call carries on.
+    /// </summary>
+    private bool CountToTarget()
+    {
+        while (_packets.TryReadPacket(out var p))
+        {
+            if (p.IsHeader) continue;
+            int n = _setup.PeekBlockSize(p.Data);
+            if (n == 0) continue;
+            long next = p.EndFrame >= 0 ? p.EndFrame : _countPosition + (_countBlock == 0 ? 0 : _countBlock / 4 + n / 4);
+            if (next > _countTarget)
+            {
+                if (_previousLength > 0) _synth.Decode(_previous.AsSpan(0, _previousLength));
+                _gpos = _countPosition;
+                _anchored = _countPosition > 0;
+                _skipFrames = _countTarget - _countPosition;
+                _countTarget = -1;
+                if (_synth.Decode(p.Data)) Emit(p);
+                return true;
+            }
+            _countPosition = next;
+            _countBlock = n;
+            if (_previous.Length < p.Data.Length) _previous = new byte[p.Data.Length]; // bounded by the source's packet limit
+            p.Data.CopyTo(_previous);
+            _previousLength = p.Data.Length;
+        }
+        return false;
     }
 
     private void SeekCore(long frame)
@@ -408,6 +517,7 @@ public sealed class VorbisDecoder : IAudioDecoder
         _outPos = _outLen = 0;
         _pos = frame;
         _skipFrames = 0;
+        _nextSetup = null;
         if (frame >= _length)
         {
             _ended = true;

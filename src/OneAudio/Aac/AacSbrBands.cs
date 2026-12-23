@@ -59,7 +59,12 @@ internal sealed class SbrBands
 
     private readonly byte[] _diffTot = new byte[29 + 50];
     private readonly byte[] _work = new byte[MaxFreqCoeffs / 2 + MaxPatches + 2];
-    private static readonly float[] Ld = BuildLd();
+    private static readonly float[] Ld;
+
+    // An explicit static constructor builds the static tables when the first instance is created, not at the first header that
+    // uses the limiter, which can come long after decoding has started and must not allocate.
+    static SbrBands() => Ld = BuildLd();
+
     private static float[] BuildLd()
     {
         var t = new float[256];

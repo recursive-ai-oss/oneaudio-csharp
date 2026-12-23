@@ -144,6 +144,8 @@ public sealed class OpusStreamDecoder : IAudioDecoder
     private long _position;
     private bool _eof;
     private bool _disposed;
+    private SourceSeek _landing;
+    private const int ShortestFrame = 120; // 2.5 ms at 48 kHz; every Opus packet is a multiple of it
 
     internal OpusStreamDecoder(IPacketSource packets, AudioLimits limits)
     {
@@ -384,7 +386,12 @@ public sealed class OpusStreamDecoder : IAudioDecoder
         long from = Math.Min(Math.Max(0, target - SeekPreRoll), info.LengthFrames);
         long start;
         if (ogg is not null) ogg.SeekToFrame(info.StartFrame + from, out start);
-        else _src.SeekToFrame(from, out start);
+        else if (!_landing.TryLand(_src, from, 0, ShortestFrame, 48000, out start))
+        {
+            // The source cannot say where it is: decode from its first packet.
+            _src.SeekToFrame(0, out _);
+            start = 0;
+        }
         long startInLink = start - info.StartFrame;
         foreach (var s in _streams) s.Reset();
         _bufPos = _bufCount = 0;
@@ -392,18 +399,21 @@ public sealed class OpusStreamDecoder : IAudioDecoder
         _discardUntil = target;
         // A start of 0 means the first packet is decoded from the link start; otherwise the container reports the
         // position at the end of the first packet it returns, which we decode only to prime the decoder.
-        _seeked = startInLink > 0;
+        // Other packet sources report where the first packet they return begins.
+        if (ogg is null) _granule = startInLink;
+        _seeked = ogg is not null && startInLink > 0;
         _seekStart = startInLink;
         _position = frame;
         _eof = false;
     }
 
-    // Decodes packets until one yields audio to deliver. False at the end of the stream.
+    // Decodes packets until one yields audio to deliver. False at the end of the stream, or while the source has no packet.
     private bool FillBuffer()
     {
         while (!_eof)
         {
-            if (!_src.TryReadPacket(out var p)) { _eof = true; return false; }
+            // Not latched: the source may only be waiting for more data. End trimming comes from the packets themselves.
+            if (!_src.TryReadPacket(out var p)) return false;
             _limits.CheckPacketBytes(p.Data.Length);
             if (p.IsHeader)
             {

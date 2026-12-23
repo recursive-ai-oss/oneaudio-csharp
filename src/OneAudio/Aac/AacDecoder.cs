@@ -87,6 +87,7 @@ public sealed class AacDecoder : IAudioDecoder
     private int _tail;                   // frames the current packet is dropping from its end
     private long _frameIndex;            // index of the next packet's access unit, counted from the start of the media
     private bool _disposed;
+    private SourceSeek _landing;
 
     // packets read while probing for SBR, replayed before the source is read again
     private byte[][]? _replay;
@@ -369,23 +370,45 @@ public sealed class AacDecoder : IAudioDecoder
         ArgumentOutOfRangeException.ThrowIfNegative(frame);
         if (_length >= 0) ArgumentOutOfRangeException.ThrowIfGreaterThan(frame, _length);
 
-        long lead = (_sbr is null ? 1 : 1 + SbrPreroll) * (long)_frame;
-        long want = Math.Max(frame - lead, -(long)_prime);
-        long start;
-        while (true)
-        {
-            _src.SeekToFrame(ToContainer(want), out long startSrc);
-            start = ToOutput(startSrc);
-            // The landing frame must be whole frames before the target so the overlap is rebuilt, unless it is the very start.
-            if (start <= -(long)_prime || frame - start >= lead) break;
-            want = Math.Max(want - _frame, -(long)_prime);
-        }
         _replayCount = _replayPos = 0;
+        if (_length >= 0 && frame >= _length)
+        {
+            _bufPos = _bufCount = 0;
+            _dropped = 0;
+            _tail = 0;
+            _pos = frame;
+            return;
+        }
+
+        long lead = (_sbr is null ? 1 : 1 + SbrPreroll) * (long)_frame;
+        long lowest = -(long)_src.PrimingFrames;
+        long rate = _src.SampleRate > 0 ? _src.SampleRate : Format.SampleRate;
+        long grid = Math.Max(1, ToContainer(_frame));
+        long want = Math.Max(frame - lead, -(long)_prime);
+        long wantSrc = want <= -(long)_prime ? lowest : Math.Max(lowest, ToContainer(want));
+        long start = -(long)_prime;
+        bool landed = false;
+        // The landing packet must be whole frames before the target so the overlap is rebuilt, unless it is the very start.
+        // A few tries, stepping further back: a source need not ever satisfy this.
+        for (long step = grid; step <= 8 * grid; step *= 2)
+        {
+            if (!_landing.TryLand(_src, wantSrc, lowest, grid, rate, out long startSrc)) break;
+            start = startSrc <= lowest ? -(long)_prime : ToOutput(startSrc);
+            landed = start <= -(long)_prime || frame - start >= lead;
+            if (landed || wantSrc <= lowest) break;
+            wantSrc = Math.Max(lowest, wantSrc - step);
+        }
+        if (!landed)
+        {
+            // The source cannot say where it is: start from its first packet and count packets up to the target.
+            _src.SeekToFrame(lowest, out _);
+            start = -(long)_prime;
+            while (frame - start >= lead + _frame && NextPacket(out _, out _)) start += _frame;
+        }
         _core.Reset();
         _sbr?.Reset(start <= -(long)_prime);
         _frameIndex = Math.Max(0, (start + _prime) / _frame);
         _skip = Math.Max(0, frame - start);
-        if (_length >= 0 && frame >= _length) _skip = 0;
         _bufPos = _bufCount = 0;
         _dropped = 0;
         _tail = 0;

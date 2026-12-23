@@ -7,7 +7,31 @@ versions follow [Semantic Versioning](https://semver.org/) once 1.0.0 is release
 
 ### Added
 
+- **MP3 from a container** (`Mp3Codec`, registered by `AddMp3`): MP3 packets from an `IPacketSource`, such as the audio track of an
+  MP4 or video file, decode and seek to the exact sample. `IPacketSource.PrimingFrames` is all that is trimmed from the start.
 - **Pitch-preserving time stretch** (`OneAudio.TimeStretching.TimeStretcher`, `TimeStretcherOptions`): changes the playback speed of a stream of interleaved float audio from 1/16 to 16 times without changing its pitch (waveform similarity overlap-add; best from 0.5 to 2 times). The rate can change while running; at exactly 1 the output is the input; every output frame maps to a source position, for use as a playback clock; channels are cut together so they stay in phase; processing does not allocate.
+
+### Changed
+
+- Package validation compares against 1.9.1.
+
+### Fixed
+
+- **Decoders carry on when a packet source that ran out has packets again.** A source that is still receiving data may return false from `IPacketSource.TryReadPacket` and deliver more later: the Opus, Vorbis and Ogg FLAC decoders stayed ended after the first false, and they now ask again on the next read. A seek that runs out of packets before reaching its target (Ogg FLAC, AMR, Vorbis over another packet source) is completed by later reads instead of being cut short. The output is the same as an uninterrupted decode. Creating a decoder still needs the header packets (and, for AAC, the access units it probes) to be there.
+- **The first HE-AAC stream of a process could allocate during steady decoding**, about 1 KB, once, at the first header change that
+  used a table not yet built.
+- **A device `Start` that failed in a browser left `Dispose` throwing.** Where the runtime cannot start threads, `Start` now throws a
+  `PlatformNotSupportedException` that says to use a manual backend, the device stays unstarted, and `Dispose` is safe.
+
+## [1.9.1] - 2026-12-21
+
+Seek fixes for audio read through an `IPacketSource`, such as the audio track of a video file. No API changes. `RecursiveAI.OneAudio.Devices` changes only its version number.
+
+### Fixed
+
+- **`AacDecoder.Seek` could loop forever** on a valid file, for example a Matroska file (timestamps in whole milliseconds), or when the packet source did not know where it had landed. It now always returns: if the landing position cannot be used it reads from the first packet and counts.
+- **Seeks landed in the wrong place** when the source's timeline starts late (an audio track that begins after the video) or does not count the encoder delay: AAC landed early, and Opus landed early in longer files. Packet timestamps relative to the first packet's are now used when the source has them. The same code now serves AMR, which failed such seeks with `AudioFormatException`, and Opus over a source reporting exact positions, which landed one packet late.
+- **Vorbis could not seek over a packet source other than Ogg** (`CanSeek` was false). It now seeks to the exact sample. The cost grows with the target position, because the packets before it are read (not decoded).
 
 ## [1.9.0] - 2026-12-08
 
