@@ -26,9 +26,9 @@ concurrency:
 
 jobs:
   build-test:
-    name: build and test (${{ matrix.name }})
+    name: build, test and NativeAOT (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
@@ -61,30 +61,10 @@ jobs:
       - name: Repository rules (no package references, unsafe code only where allowed)
         if: ${{ matrix.name == 'linux-x64' }}
         run: tools/check-repo.sh
-
-  aot-smoke:
-    name: NativeAOT publish (${{ matrix.rid }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { rid: win-x64, os: windows-latest }
-          - { rid: linux-x64, os: ubuntu-latest }
-          - { rid: linux-arm64, os: ubuntu-24.04-arm }
-          - { rid: osx-arm64, os: macos-latest }
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
-        with:
-          global-json-file: global.json
       - name: Publish with trim and AOT warnings as errors
         run: >
           dotnet publish tests/OneAudio.AotSmoke/OneAudio.AotSmoke.csproj
-          -c Release -r ${{ matrix.rid }} -o smoke-out
+          -c Release -r ${{ matrix.name }} -o smoke-out
           -p:TreatWarningsAsErrors=true -p:TrimmerSingleWarn=false
       - name: Run the published binary
         shell: bash
