@@ -5,7 +5,13 @@ versions follow [Semantic Versioning](https://semver.org/) once 1.0.0 is release
 
 ## [Unreleased]
 
-## [1.10.0] - YYYY-MM-DD
+## [1.10.0] - 2026-12-23
+
+### Security
+
+- **A small crafted Ogg Vorbis file could take very long to open and use a lot of memory.** Affected: every earlier version (0.1.0-alpha.5 and
+  1.0.0 to 1.9.1). The same was possible with Ogg FLAC read from a stream that cannot seek. The work is now limited by the size of the file.
+  Please update if you open files you do not control.
 
 ### Added
 
