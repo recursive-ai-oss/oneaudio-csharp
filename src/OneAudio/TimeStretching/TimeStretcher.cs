@@ -306,10 +306,6 @@ public sealed class TimeStretcher
         return n;
     }
 
-    /// <summary>
-    /// Builds the next step once the previous one has been handed out. Returns 0 when a step was built (or the stream
-    /// is drained, leaving the block empty), else the number of source frames that must have arrived first.
-    /// </summary>
     // The segment built now is centred half a window ahead, at the position of the next step.
     private long Nominal(double position, double rate) => (long)Math.Floor(position + _hop * rate + 0.5) - _hop;
 
@@ -328,7 +324,8 @@ public sealed class TimeStretcher
         return (low, high);
     }
 
-    // Builds the next step of output into _block. Returns the input, in frames from Reset, it is waiting for, else 0.
+    // Builds the next step of output into _block, once the previous one has been handed out. Returns 0 when a step was built (or
+    // the stream is drained, leaving the block empty), else the input, in frames from Reset, that must have arrived first.
     private long Build()
     {
         _blockPos = _blockLength = 0;
