@@ -33,6 +33,11 @@ versions follow [Semantic Versioning](https://semver.org/) once 1.0.0 is release
 - **ADTS frames with several raw data blocks** were refused.
 - **A large ID3v2 tag in front** (more than the bytes used to recognise a file) left ADTS and FLAC files unrecognised by
   `AudioDecoder.Open`, and `FlacDecoder.Open` did not accept a FLAC stream behind a tag of any size.
+- **A FLAC file with a missing frame** played the later audio early. Silence now stands in for the frames that are missing.
+- **A FLAC file cut between two frames** ended without an error. Everything that is there is returned, then `Read` throws
+  `AudioFormatException`, as for a file cut inside a frame.
+- **FLAC channel masks** (`WAVEFORMATEXTENSIBLE_CHANNEL_MASK`) of 0, with side speakers or with fewer speakers than
+  channels were ignored in favour of the default layout.
 
 ## [1.9.1] - 2026-12-21
 

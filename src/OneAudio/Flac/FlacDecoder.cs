@@ -1,4 +1,6 @@
 using System.Buffers.Binary;
+using System.Globalization;
+using System.Numerics;
 using OneAudio.Ogg;
 using System.Text;
 
@@ -18,12 +20,15 @@ namespace OneAudio.Flac;
 /// </para>
 /// <para>
 /// <b>Channels.</b> FLAC's channel order already matches ascending speaker bits for 1 to 8 channels, so no reordering
-/// happens and <see cref="AudioFormat.ChannelMask"/> carries the layout RFC 9639 section 9.1.3 defines.
+/// happens and <see cref="AudioFormat.ChannelMask"/> carries the layout RFC 9639 section 9.1.3 defines, or the one a
+/// <c>WAVEFORMATEXTENSIBLE_CHANNEL_MASK</c> comment gives (section 8.6.2).
 /// </para>
 /// <para>
 /// <b>Strictness.</b> Every frame is checked against its CRC-8 and CRC-16. A frame that changes the sample rate,
 /// channel count or bit depth, exceeds the STREAMINFO block size or maximum frame size, or pushes the stream past the STREAMINFO sample
 /// count is rejected with <see cref="AudioFormatException"/> after the frames before it have been delivered.
+/// In a native stream, frames missing from the numbering are replaced by silence (at most <see cref="AudioLimits.MaxSamples"/> at a
+/// time), and a stream that ends between frames before the STREAMINFO sample count is also an <see cref="AudioFormatException"/>.
 /// A STREAMINFO sample count of 0 means "unknown": <see cref="LengthFrames"/> is then -1 (or the container's figure for
 /// Ogg). Metadata the decoder does not use (pictures, cue sheets, padding, application blocks) is skipped without
 /// being buffered; a SEEKTABLE or VORBIS_COMMENT block larger than <see cref="AudioLimits.MaxMetadataBytes"/> is skipped too.
@@ -83,6 +88,13 @@ public sealed class FlacDecoder : IAudioDecoder
     // _blockLen frames on the timeline, so the next block starts where the container's frame numbering says.
     private int _blockDiscard;
     private bool _ended;
+    // A native stream that lost frames: the block is silence for them, and the frame already decoded (its length) follows it.
+    private bool _silent;
+    private int _pendingLength;
+    private FlacFrameHeader _previous, _probed;   // the last frame read, when _hasPrevious; the last one a search found
+    private bool _hasPrevious;
+    private bool _cutShort;                       // the stream ended before the STREAMINFO sample count
+    private ChannelMask? _channelMask;            // from the Vorbis comment, RFC 9639 section 8.6.2
     private bool _positionFromHeader;
     private bool _disposed;
 
@@ -102,6 +114,7 @@ public sealed class FlacDecoder : IAudioDecoder
     {
         _si = si;
         _format = FormatOf(si);
+        if (_channelMask is { } mask) _format = _format with { ChannelMask = mask };
         _shift = _format.BitsPerSample - si.BitsPerSample;
         _scale = 1f / (1L << (si.BitsPerSample - 1));
     }
@@ -424,6 +437,7 @@ public sealed class FlacDecoder : IAudioDecoder
             dec._vendor = vendor;
             dec._comments.AddRange(comments);
             dec._haveComments = true;
+            dec.ApplyChannelMask();
         }
         return dec;
     }
@@ -458,6 +472,24 @@ public sealed class FlacDecoder : IAudioDecoder
         _vendor = vendor;
         _comments.AddRange(list);
         _haveComments = true;
+        ApplyChannelMask();
+    }
+
+    // RFC 9639 section 8.6.2: the comment overrides the layout the channel count implies. 0 means no speaker positions; with fewer
+    // bits than channels the remaining channels have none; bits beyond the channel count are ignored.
+    private void ApplyChannelMask()
+    {
+        const string Name = "WAVEFORMATEXTENSIBLE_CHANNEL_MASK=0x";
+        foreach (string comment in _comments)
+        {
+            if (!comment.StartsWith(Name, StringComparison.OrdinalIgnoreCase)
+                || !uint.TryParse(comment.AsSpan(Name.Length), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out uint bits)) continue;
+            bits &= 0x3FFFF; // the positions WAVEFORMATEXTENSIBLE defines
+            while (BitOperations.PopCount(bits) > _si.Channels) bits &= ~(0x8000_0000u >> BitOperations.LeadingZeroCount(bits));
+            _channelMask = (ChannelMask)bits;
+            _format = _format with { ChannelMask = (ChannelMask)bits };
+            return;
+        }
     }
 
     private static bool TryParseVorbisComment(ReadOnlySpan<byte> b, AudioLimits limits, List<string> comments, out string? vendor)
@@ -496,6 +528,13 @@ public sealed class FlacDecoder : IAudioDecoder
         _blockLen = 0;
         _blockPos = 0;
         _blockDiscard = 0;
+        _silent = false;
+        if (_pendingLength > 0)
+        {
+            _blockLen = _pendingLength;
+            _pendingLength = 0;
+            return true;
+        }
         if (_ended) return false;
 
         FlacFrameHeader h = default;
@@ -527,7 +566,12 @@ public sealed class FlacDecoder : IAudioDecoder
         else
         {
             if (_si.TotalSamples > 0 && start >= _si.TotalSamples) { _ended = true; return false; }
-            if (!DecodeStreamFrame(out h, out used)) { _ended = true; return false; }
+            if (!DecodeStreamFrame(out h, out used))
+            {
+                _ended = true;
+                _cutShort = _si.TotalSamples > 0;
+                return false;
+            }
         }
 
         if (_positionFromHeader)
@@ -538,13 +582,36 @@ public sealed class FlacDecoder : IAudioDecoder
             start = _linkBase + HeaderSample(h);
             _blockStart = start;
         }
+        // Frames that are missing from a native stream show as a jump in the numbering; silence keeps what follows in its place.
+        long gap = 0;
+        if (_packets is null)
+        {
+            // Frame numbers only say where a frame sits when STREAMINFO promises one block size (old encoders varied it).
+            if (_hasPrevious && h.Variable == _previous.Variable && (h.Variable || _si.MinBlockSize == _si.MaxBlockSize))
+            {
+                gap = h.Variable
+                    ? (long)h.Number - (long)_previous.Number - _previous.BlockSize
+                    : ((long)h.Number - (long)_previous.Number - 1) * _si.MaxBlockSize;
+                gap = Math.Max(0, gap);
+                _limits.CheckSamples(gap);
+            }
+            _previous = h;
+            _hasPrevious = true;
+        }
         long total = _si.TotalSamples;
-        long rel = start - _linkBase;
+        long rel = start + gap - _linkBase;
         int n = h.BlockSize;
         if (_si.MaxFrameSize > 0 && used > _si.MaxFrameSize) throw new AudioFormatException("FLAC frame is larger than the STREAMINFO maximum frame size.");
         if (total > 0 && rel + n > total) throw new AudioFormatException("FLAC stream holds more samples than STREAMINFO declares.");
         // RFC 9639 section 8.2: only the last frame may be shorter than the minimum block size.
         if (n < _si.MinBlockSize && total > 0 && rel + n < total) throw new AudioFormatException("FLAC frame is shorter than the STREAMINFO minimum block size.");
+        if (gap > 0)
+        {
+            _silent = true;
+            _pendingLength = n;
+            _blockLen = (int)gap;
+            return true;
+        }
         _blockLen = n;
         _blockDiscard = Math.Min(discard, n);
         return true;
@@ -585,7 +652,11 @@ public sealed class FlacDecoder : IAudioDecoder
             var dst = destination.Slice(done * ch, take * ch);
             int from = _blockPos;
             var chans = _fd.Channels;
-            if (ch == 1)
+            if (_silent)
+            {
+                dst.Clear();
+            }
+            else if (ch == 1)
             {
                 var a = chans[0].AsSpan(from, take);
                 for (int i = 0; i < a.Length; i++) dst[i] = a[i] * scale;
@@ -611,6 +682,7 @@ public sealed class FlacDecoder : IAudioDecoder
             _blockPos += take;
             done += take;
         }
+        if (done == 0 && frames > 0) ThrowIfCutShort();
         return done;
     }
 
@@ -630,7 +702,11 @@ public sealed class FlacDecoder : IAudioDecoder
             var dst = destination.Slice(done * ch, take * ch);
             int from = _blockPos;
             var chans = _fd.Channels;
-            if (ch == 2)
+            if (_silent)
+            {
+                dst.Clear();
+            }
+            else if (ch == 2)
             {
                 var a = chans[0].AsSpan(from, take);
                 var b = chans[1].AsSpan(from, take);
@@ -651,7 +727,21 @@ public sealed class FlacDecoder : IAudioDecoder
             _blockPos += take;
             done += take;
         }
+        if (done == 0 && frames > 0) ThrowIfCutShort();
         return done;
+    }
+
+    // Reported once everything before the cut has been delivered.
+    private void ThrowIfCutShort()
+    {
+        if (_cutShort) throw new AudioFormatException("FLAC stream ends before the STREAMINFO sample count.");
+    }
+
+    // The stream was moved: nothing read before says what comes next.
+    private void Repositioned()
+    {
+        _silent = _hasPrevious = _cutShort = false;
+        _pendingLength = 0;
     }
 
     // ---- Seeking ------------------------------------------------------------------------------------
@@ -741,6 +831,7 @@ public sealed class FlacDecoder : IAudioDecoder
         _ended = false;
         if (frame == 0)
         {
+            Repositioned();
             io.SetOffset(_firstFrameOff);
             _blockStart = 0;
             _blockLen = 0;
@@ -768,6 +859,7 @@ public sealed class FlacDecoder : IAudioDecoder
         if (total <= 0 || _fileLen <= 0 || frame >= total)
         {
             if (canContinue) return true;
+            Repositioned();
             io.SetOffset(_firstFrameOff);
             _blockStart = 0;
             _blockLen = 0;
@@ -781,6 +873,7 @@ public sealed class FlacDecoder : IAudioDecoder
     {
         var io = _io!;
         if (offset < _firstFrameOff || (_fileLen >= 0 && offset >= _fileLen)) return false;
+        Repositioned();
         io.SetOffset(offset);
         // The point is only trusted when a frame header with the promised sample number sits exactly there.
         io.EnsureBytes(16); // longest possible frame header; a shorter tail at end of file is fine
@@ -802,6 +895,7 @@ public sealed class FlacDecoder : IAudioDecoder
     private bool Bisect(long frame)
     {
         var io = _io!;
+        Repositioned();
         long loOff = _firstFrameOff, loSample = 0, hiOff = _fileLen;
         while (hiOff - loOff > 1)
         {
@@ -814,6 +908,8 @@ public sealed class FlacDecoder : IAudioDecoder
                 _blockLen = fLen;
                 _blockDiscard = 0;
                 _blockPos = (int)(frame - fSample);
+                _previous = _probed;
+                _hasPrevious = true;
                 return false;
             }
             loOff = fOff;
@@ -865,6 +961,7 @@ public sealed class FlacDecoder : IAudioDecoder
             frameOffset = cand;
             sample = HeaderSample(h);
             length = h.BlockSize;
+            _probed = h;
             return true;
         }
     }
@@ -897,6 +994,7 @@ public sealed class FlacDecoder : IAudioDecoder
             while (_blockLen > 0)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                if (_silent) return false; // frames are missing
                 int pos = 0;
                 while (pos < _blockLen)
                 {

@@ -138,6 +138,78 @@ public class FramingRecoveryTests
         Assert.Equal(4000, direct.LengthFrames);
     }
 
+    // A stereo FLAC stream of six blocks of 1024 samples, and where each frame starts.
+    private static (byte[] File, List<int> Frames) SixFrames(ChannelMask mask = ChannelMask.FrontLeft | ChannelMask.FrontRight)
+    {
+        var ms = new MemoryStream();
+        using (var encoder = new Flac.FlacEncoder(ms, new AudioFormat(8000, 2, mask), new Flac.FlacEncoderSettings { BlockSize = 1024 }, leaveOpen: true))
+            encoder.Write(Enumerable.Range(0, 2 * 6144).Select(i => MathF.Sin(i * 0.01f) * 0.5f).ToArray());
+        var file = ms.ToArray();
+        var frames = new List<int>();
+        for (int at = 4; at + 4 < file.Length; at++)
+            if (file[at] == 0xFF && file[at + 1] == 0xF8 && (file[at + 2] >> 4) == 10 && file[at + 4] == frames.Count) frames.Add(at);
+        Assert.Equal(6, frames.Count);
+        return (file, frames);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void MissingFlacFrameBecomesSilence(bool seekable)
+    {
+        var (file, frames) = SixFrames();
+        var whole = Decode(file);
+        byte[] damaged = [.. file[..frames[2]], .. file[frames[3]..]];
+        var expected = (float[])whole.Clone();
+        Array.Clear(expected, 2 * 2048, 2 * 1024);
+        Assert.Equal(expected, Decode(damaged, seekable: seekable));
+        if (!seekable) return;
+
+        using var dec = AudioDecoder.Open(new MemoryStream(damaged), Registry);
+        var buffer = new float[2 * 1500];
+        foreach (int target in new[] { 2500, 100, 3000, 5000, 2048, 0 })
+        {
+            dec.Seek(target);
+            int read = dec.Read(buffer);
+            Assert.True(read > 0);
+            Assert.Equal(expected.AsSpan(2 * target, 2 * read).ToArray(), buffer[..(2 * read)]);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void FlacCutBetweenFramesIsReportedAfterWhatIsThere(bool seekable)
+    {
+        var (file, frames) = SixFrames();
+        var cut = file[..frames[5]];
+        using var dec = AudioDecoder.Open(seekable ? new MemoryStream(cut) : new ForwardOnly(cut), Registry);
+        var buffer = new float[2 * 4096];
+        long total = 0;
+        Assert.Throws<AudioFormatException>(() =>
+        {
+            int n;
+            while ((n = dec.Read(buffer)) > 0) total += n;
+        });
+        Assert.Equal(5120, total);
+    }
+
+    [Theory]
+    [InlineData("0", 0u)]
+    [InlineData("600", 0x600u)]
+    [InlineData("7", 3u)]
+    [InlineData("4", 4u)]
+    public void FlacChannelMaskComment(string comment, uint expected)
+    {
+        // Side speakers make the encoder write the comment; its value is then replaced.
+        var (file, _) = SixFrames(ChannelMask.SideLeft | ChannelMask.SideRight);
+        int at = file.AsSpan().IndexOf("MASK=0x600"u8);
+        Assert.True(at > 0);
+        System.Text.Encoding.ASCII.GetBytes(comment.PadLeft(3, '0'), file.AsSpan(at + 7));
+        using var dec = AudioDecoder.Open(new MemoryStream(file), Registry);
+        Assert.Equal((ChannelMask)expected, dec.Format.ChannelMask);
+    }
+
     private sealed class ForwardOnly(byte[] data) : MemoryStream(data)
     {
         public override bool CanSeek => false;

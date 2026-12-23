@@ -203,7 +203,8 @@ public class FlacDecoderTests
         using var d = FlacFixtures.Open(vc, new AudioLimits { MaxMetadataBytes = 1024 });
         Assert.Null(d.Vendor);
         Assert.Empty(d.Comments);
-        Assert.Equal(0, d.Read(new float[8]));
+        // STREAMINFO declares 100 samples and there is no frame: cut short.
+        Assert.Throws<AudioFormatException>(() => d.Read(new float[8]));
     }
 
     [Fact]
