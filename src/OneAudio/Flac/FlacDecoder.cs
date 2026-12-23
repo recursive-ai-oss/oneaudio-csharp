@@ -303,7 +303,13 @@ public sealed class FlacDecoder : IAudioDecoder
     {
         ApplyStreamInfo(si);
         if (_fd.Capacity >= Math.Max(capacity, si.MaxBlockSize) && _fd.Channels.Length == si.Channels) _fd.SetStreamInfo(si);
-        else _fd = new FlacFrameDecoder(si, capacity);
+        else
+        {
+            // Buffers that grow at least double.
+            int needed = Math.Max(capacity, si.MaxBlockSize);
+            if (needed > _fd.Capacity && _fd.Channels.Length == si.Channels) needed = Math.Max(needed, Math.Min(2 * _fd.Capacity, 65535));
+            _fd = new FlacFrameDecoder(si, needed);
+        }
     }
 
     /// <summary>

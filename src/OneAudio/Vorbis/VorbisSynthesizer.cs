@@ -7,7 +7,7 @@ namespace OneAudio.Vorbis;
 /// </summary>
 internal sealed class VorbisSynthesizer
 {
-    private readonly VorbisSetup _s;
+    private VorbisSetup _s;
     private readonly int _ch;
     private readonly VorbisImdct[] _imdct = new VorbisImdct[2];
     private readonly float[][] _windows = new float[5][]; // short, then long indexed by 1 + prev*2 + next
@@ -62,6 +62,18 @@ internal sealed class VorbisSynthesizer
         var p = new float[ch][];
         for (int i = 0; i < ch; i++) p[i] = new float[len];
         return p;
+    }
+
+    /// <summary>
+    /// A synthesizer for another setup: this one, reset, when the channel count and block sizes are the same (its buffers and
+    /// windows depend on nothing else), otherwise a new one.
+    /// </summary>
+    public VorbisSynthesizer For(VorbisSetup setup)
+    {
+        if (setup.Channels != _ch || setup.BlockSize0 != _s.BlockSize0 || setup.BlockSize1 != _s.BlockSize1) return new VorbisSynthesizer(setup);
+        _s = setup;
+        Reset();
+        return this;
     }
 
     /// <summary>Forgets the overlap state: the next packet only primes the transform and yields no audio.</summary>

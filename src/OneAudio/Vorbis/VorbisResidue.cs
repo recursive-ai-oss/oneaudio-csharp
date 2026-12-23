@@ -52,7 +52,7 @@ internal sealed class VorbisResidue
     }
 
     /// <summary>Sizes the classification scratch for the longest block and charges it to the setup budget.</summary>
-    public void Prepare(VorbisCodebook[] books, AudioLimits limits, ref long budget, int channels, int longBlock)
+    public void Prepare(VorbisCodebook[] books, AudioLimits limits, ref long budget, int channels, int longBlock, SetupAllowance? allowance = null)
     {
         long actual = (long)(longBlock / 2) * (Type == 2 ? channels : 1);
         long maxParts = actual / _partitionSize + 1;
@@ -60,6 +60,7 @@ internal sealed class VorbisResidue
         long ints = vectors * (maxParts + books[_classBook].Dimensions);
         limits.CheckSetupBytes(limits.MaxSetupBytes - budget + 4 * ints);
         budget -= 4 * ints;
+        allowance?.Spend(4 * ints);
         _classScratch = new int[ints];
     }
 

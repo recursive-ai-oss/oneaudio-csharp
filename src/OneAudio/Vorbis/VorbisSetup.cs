@@ -76,8 +76,9 @@ internal sealed class VorbisSetup
     }
 
     /// <summary>Parses the comment header (section 5). A damaged comment header is not fatal: the tags are just left empty.</summary>
-    public void ParseComments(ReadOnlySpan<byte> packet, AudioLimits limits)
+    public void ParseComments(ReadOnlySpan<byte> packet, AudioLimits limits, SetupAllowance? allowance = null)
     {
+        allowance?.Read(packet.Length);
         CheckHeader(packet, 3);
         limits.CheckMetadataBytes(packet.Length);
         var d = packet[7..];
@@ -119,15 +120,18 @@ internal sealed class VorbisSetup
     }
 
     /// <summary>Parses the setup header (section 4.2.4).</summary>
-    public void ParseSetup(ReadOnlySpan<byte> packet, AudioLimits limits)
+    public void ParseSetup(ReadOnlySpan<byte> packet, AudioLimits limits, SetupAllowance? allowance = null)
     {
+        // The allowance also covers the synthesizer built from this setup.
+        allowance?.Read(packet.Length);
+        allowance?.SpendSynthesizer(Channels, BlockSize0, BlockSize1);
         CheckHeader(packet, 5);
         var r = new VorbisBitReader(packet[7..]);
         long budget = limits.MaxSetupBytes;
 
         int bookCount = (int)r.Read(8) + 1;
         var books = new VorbisCodebook[bookCount];
-        for (int i = 0; i < bookCount; i++) books[i] = VorbisCodebook.Parse(ref r, limits, ref budget);
+        for (int i = 0; i < bookCount; i++) books[i] = VorbisCodebook.Parse(ref r, limits, ref budget, allowance);
 
         int timeCount = (int)r.Read(6) + 1;
         for (int i = 0; i < timeCount; i++)
@@ -153,7 +157,7 @@ internal sealed class VorbisSetup
             int type = (int)r.Read(16);
             if (type > 2) throw new AudioFormatException($"Vorbis residue type {type} is not valid.");
             residues[i] = VorbisResidue.Parse(ref r, type, books);
-            residues[i].Prepare(books, limits, ref budget, Channels, BlockSize1);
+            residues[i].Prepare(books, limits, ref budget, Channels, BlockSize1, allowance);
         }
 
         int mappingCount = (int)r.Read(6) + 1;
@@ -216,6 +220,7 @@ internal sealed class VorbisSetup
 
         foreach (var f in floors)
         {
+            if (f is VorbisFloor0) allowance?.Spend(2L * (BlockSize0 + BlockSize1) + 128);
             f.Prepare(0, BlockSize0 / 2);
             f.Prepare(1, BlockSize1 / 2);
         }
