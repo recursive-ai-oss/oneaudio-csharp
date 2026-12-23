@@ -27,6 +27,12 @@ versions follow [Semantic Versioning](https://semver.org/) once 1.0.0 is release
 - **MP3 files that change sampling rate or MPEG version** (two files joined) lost the last frame of the first part and ended
   without an error. `Read` now returns all of the first part and then throws `UnsupportedAudioFormatException`.
 - **MP3 with an APE tag that has only a footer** lost its last frame.
+- **ADTS files with damage or tags between frames** ended reading with an error at open. ID3 and APE tags are now passed over
+  wherever they stand; reading goes on after damage, with the lost frames kept as time: `AacDecoder` reports the damage, or with
+  `ConcealErrors` conceals it.
+- **ADTS frames with several raw data blocks** were refused.
+- **A large ID3v2 tag in front** (more than the bytes used to recognise a file) left ADTS and FLAC files unrecognised by
+  `AudioDecoder.Open`, and `FlacDecoder.Open` did not accept a FLAC stream behind a tag of any size.
 
 ## [1.9.1] - 2026-12-21
 

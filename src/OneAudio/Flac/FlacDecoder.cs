@@ -157,7 +157,7 @@ public sealed class FlacDecoder : IAudioDecoder
 
     // ---- Opening ------------------------------------------------------------------------------------
 
-    /// <summary>Opens a native FLAC stream (starting with <c>fLaC</c>) positioned at its first byte.</summary>
+    /// <summary>Opens a native FLAC stream (<c>fLaC</c>, possibly behind ID3v2 tags) positioned at its first byte.</summary>
     /// <param name="stream">Readable stream. Seekable streams get seeking; others decode forward only.</param>
     /// <param name="limits">Limits for untrusted input; <see cref="AudioLimits.Default"/> when null.</param>
     /// <param name="leaveOpen">Keep <paramref name="stream"/> open when the decoder is disposed. If this method throws the stream is never disposed.</param>
@@ -338,6 +338,12 @@ public sealed class FlacDecoder : IAudioDecoder
     {
         var stream = io.Stream;
         var tmp = io;
+        // ID3v2 tags, which some taggers put in front, are not part of the stream.
+        for (int tags = 0; tags < 8 && tmp.EnsureBytes(10) && Mp3.Mp3Decoder.IsId3v2Header(tmp.Peek(10), out long size); tags++)
+        {
+            limits.CheckMetadataBytes(size);
+            if (!tmp.Skip(size)) throw new AudioFormatException("The file ends inside its ID3v2 tag.");
+        }
         if (!tmp.EnsureBytes(4) || !tmp.Peek(4).SequenceEqual("fLaC"u8)) throw new AudioFormatException("Missing fLaC marker.");
         tmp.Consume(4);
 

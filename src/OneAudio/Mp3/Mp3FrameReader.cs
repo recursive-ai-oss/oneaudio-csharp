@@ -87,6 +87,7 @@ internal sealed class Mp3FrameReader
         _bufOffset += buffered;
         if (_stream.CanSeek)
         {
+            count = Math.Min(count, Math.Max(0, _stream.Length - _bufOffset)); // a tag may claim more than the file holds
             _stream.Position = _bufOffset + count;
             _bufOffset += count;
             return;

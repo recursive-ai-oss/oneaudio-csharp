@@ -92,6 +92,7 @@ public sealed class AacDecoder : IAudioDecoder
     // packets read while probing for SBR, replayed before the source is read again
     private byte[][]? _replay;
     private int[]? _replayDiscard;
+    private bool[]? _replayDamage;       // damage in the framing came before the packet
     private int _replayCount, _replayPos;
 
     /// <summary>Opens a decoder over the packets of an AAC track. The decoder takes ownership of <paramref name="packets"/>.</summary>
@@ -180,12 +181,14 @@ public sealed class AacDecoder : IAudioDecoder
     {
         _replay = new byte[ProbeUnits][];
         _replayDiscard = new int[ProbeUnits];
+        _replayDamage = new bool[ProbeUnits];
         var mono = new AacFrameDecoder(_config, 1);
         var stereo = new AacFrameDecoder(_config, 2);
         while (_replayCount < ProbeUnits && _src.TryReadPacket(out var packet))
         {
             _replay[_replayCount] = packet.Data.ToArray();
             _replayDiscard[_replayCount] = packet.DiscardEndFrames;
+            _replayDamage[_replayCount] = FollowedDamage;
             _replayCount++;
             if (packet.Data.Length == 0) continue;
             if (mono.Probe(packet.Data, out _) == AacProbeResult.Frame) return 1;
@@ -199,6 +202,7 @@ public sealed class AacDecoder : IAudioDecoder
     {
         _replay = new byte[ProbeUnits][];
         _replayDiscard = new int[ProbeUnits];
+        _replayDamage = new bool[ProbeUnits];
         var parser = new AacFrameDecoder(_config);
         var scan = new SbrDecoder(_config.SampleRate, coreChannels, false, coreChannels == 1);
         bool found = false;
@@ -206,6 +210,7 @@ public sealed class AacDecoder : IAudioDecoder
         {
             _replay[_replayCount] = packet.Data.ToArray();
             _replayDiscard[_replayCount] = packet.DiscardEndFrames;
+            _replayDamage[_replayCount] = FollowedDamage;
             _replayCount++;
             if (packet.Data.Length == 0) continue;
             if (parser.Probe(packet.Data, out _) != AacProbeResult.Frame || !parser.SbrPresent) continue;
@@ -302,12 +307,15 @@ public sealed class AacDecoder : IAudioDecoder
         return got;
     }
 
-    private bool NextPacket(out ReadOnlySpan<byte> data, out int discardEnd)
+    private bool FollowedDamage => _src is AdtsPacketSource { LastReadFollowedDamage: true };
+
+    private bool NextPacket(out ReadOnlySpan<byte> data, out int discardEnd, out bool damaged)
     {
         if (_replay is not null && _replayPos < _replayCount)
         {
             data = _replay[_replayPos];
             discardEnd = _replayDiscard![_replayPos];
+            damaged = _replayDamage![_replayPos];
             _replayPos++;
             return true;
         }
@@ -315,16 +323,20 @@ public sealed class AacDecoder : IAudioDecoder
         {
             data = default;
             discardEnd = 0;
+            damaged = FollowedDamage;
             return false;
         }
         data = packet.Data;
         discardEnd = packet.DiscardEndFrames;
+        damaged = FollowedDamage;
         return true;
     }
 
     private bool Fill()
     {
-        if (!NextPacket(out var data, out int discardEnd)) return false;
+        bool more = NextPacket(out var data, out int discardEnd, out bool damaged);
+        if (damaged && !ConcealErrors) throw new AudioFormatException("The stream is damaged between frames.");
+        if (!more) return false;
         long index = _frameIndex++;
         bool decoded = false;
         if (data.Length == 0)
@@ -403,7 +415,7 @@ public sealed class AacDecoder : IAudioDecoder
             // The source cannot say where it is: start from its first packet and count packets up to the target.
             _src.SeekToFrame(lowest, out _);
             start = -(long)_prime;
-            while (frame - start >= lead + _frame && NextPacket(out _, out _)) start += _frame;
+            while (frame - start >= lead + _frame && NextPacket(out _, out _, out _)) start += _frame;
         }
         _core.Reset();
         _sbr?.Reset(start <= -(long)_prime);
