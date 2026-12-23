@@ -169,6 +169,9 @@ public sealed class OggPacketSource : IPacketSource
     /// </summary>
     public bool PacketEndsStream => _lastPacketEndsStream;
 
+    // The end position of the page of the most recently returned packet when that page ends its stream, else -1.
+    internal long StreamEndGranule => _pgEos ? _pgGranule : -1;
+
     /// <summary>Describes a link.</summary>
     /// <param name="index">0 to <see cref="LinkCount"/> - 1.</param>
     public OggLinkInfo GetLink(int index)

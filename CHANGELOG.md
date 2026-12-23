@@ -43,6 +43,8 @@ versions follow [Semantic Versioning](https://semver.org/) once 1.0.0 is release
   `AudioFormatException`, as for a file cut inside a frame.
 - **FLAC channel masks** (`WAVEFORMATEXTENSIBLE_CHANNEL_MASK`) of 0, with side speakers or with fewer speakers than
   channels were ignored in favour of the default layout.
+- **Ogg Opus: a packet of no bytes** replaced the sound that followed it. It is now passed over.
+- **Ogg Opus end trimming** longer than the last packet was only partly applied; it now covers the whole last page.
 
 ## [1.9.1] - 2026-12-21
 

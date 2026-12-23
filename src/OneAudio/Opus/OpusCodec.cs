@@ -138,6 +138,7 @@ public sealed class OpusStreamDecoder : IAudioDecoder
     private int _bufPos;
     private int _bufCount;
     private long _granule;       // 48 kHz position at the end of the last decoded packet, counted from the link start
+    private long _endOffset;     // how far the page positions of the link are ahead of _granule, from the last page before its end
     private long _discardUntil;  // frames before this granule position are not delivered
     private bool _seeked;
     private long _seekStart;
@@ -307,6 +308,7 @@ public sealed class OpusStreamDecoder : IAudioDecoder
     private void SetupLink()
     {
         _granule = 0;
+        _endOffset = 0;
         _discardUntil = _head.PreSkip;
         // RFC 7845 section 5.2: gain is a Q7.8 dB value applied to the output.
         _gain = _head.OutputGainQ8 == 0 ? 1f : (float)Math.Pow(10.0, _head.OutputGainQ8 / (20.0 * 256.0));
@@ -396,6 +398,7 @@ public sealed class OpusStreamDecoder : IAudioDecoder
         foreach (var s in _streams) s.Reset();
         _bufPos = _bufCount = 0;
         _granule = 0;
+        _endOffset = 0;
         _discardUntil = target;
         // A start of 0 means the first packet is decoded from the link start; otherwise the container reports the
         // position at the end of the first packet it returns, which we decode only to prime the decoder.
@@ -436,6 +439,8 @@ public sealed class OpusStreamDecoder : IAudioDecoder
                 continue;
             }
 
+            // RFC 7845 section 3: an Ogg packet of no bytes is malformed and counts no samples.
+            if (_ogg is not null && p.Data.IsEmpty) continue;
             int n = DecodePacket(p.Data);
             long g1 = _granule + n;
             if (_seeked)
@@ -450,6 +455,14 @@ public sealed class OpusStreamDecoder : IAudioDecoder
                 // RFC 7845 section 4.4: the final page's position says how much of the last packet is real.
                 end = (int)Math.Max(0, n - (g1 - p.EndFrame));
                 g1 = p.EndFrame;
+            }
+            else if (_ogg is not null)
+            {
+                // The trim can be longer than the last packet: it covers all of the final page. A stream whose positions do
+                // not start at zero shows by how much on the pages before.
+                long final = _ogg.StreamEndGranule;
+                if (final >= 0) end = (int)Math.Clamp(final - _endOffset - g0, 0, n);
+                else if (p.EndFrame >= 0) _endOffset = p.EndFrame - g1;
             }
             // PacketView.DiscardEndFrames: a container-declared trim of this packet's tail (the granule clock still advances by n).
             end = (int)Math.Max(0, end - (long)p.DiscardEndFrames);
