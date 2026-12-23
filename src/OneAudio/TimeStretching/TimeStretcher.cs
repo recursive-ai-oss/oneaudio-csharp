@@ -31,11 +31,15 @@ public sealed record TimeStretcherOptions
 /// stay in phase with each other. At a rate of exactly 1 the output is the input, sample for sample.
 /// </para>
 /// <para>
+/// Attacks (a consonant's burst, a drum hit) are found in the input and played once, at full level, where plain overlap-add
+/// would double them when slowing down and fade them out when speeding up.
+/// </para>
+/// <para>
 /// Output frame numbers count from construction or the last <see cref="Reset"/>.
 /// <see cref="TryGetSourcePosition"/> maps each of them to a source position: a continuous, piecewise linear timeline
 /// that advances by the rate per output frame, so it can serve as a playback clock. The audio heard at an output frame
-/// is taken from within <see cref="TimeStretcherOptions.SearchMilliseconds"/> plus
-/// |rate - 1| windows/2 of that position.
+/// is taken from within half a window of that position, give or take the search range; around an attack it may be up to
+/// about 40 ms away.
 /// </para>
 /// <para>
 /// Everything is allocated by the constructor; no other member allocates, locks or blocks (argument and misuse
@@ -63,20 +67,25 @@ public sealed class TimeStretcher
     private const double FarPenalty = 0.25;
 
     private readonly int _channels;
-    private readonly int _hop;          // output frames per step; half the window
+    private readonly int _hop;          // output frames per step half the window
     private readonly int _search;       // frames to each side of the nominal position
     private readonly int _stride;       // lag step of the coarse search
     private readonly float[] _buf;      // interleaved input still needed
     private readonly int _cap;          // frames
     private readonly float[] _block;    // the output step being handed out
-    private readonly float[] _fade;
+    private readonly AttackDetector _attacks;
+    private readonly int _lead;         // an attack is taken to start this long before the block that shows it
+    private readonly int _tail;         // and to be over this long after it
+    private readonly int _minFade;      // shortest crossfade ahead of an attack
+    private readonly int _drift;        // how far keeping attacks whole may move a segment from the nominal position
     private readonly (long Output, double Source, double Rate)[] _history = new (long, double, double)[HistoryLength];
 
     private double _rate = 1;
     private long _origin;               // source frame of _buf[0]
     private int _count;                 // frames in _buf
     private long _totalIn;
-    private long _previous;             // source frame where the previous segment started
+    private long _continuation;         // source frame that would carry the previous segment straight on
+    private long _played;               // source frames before this hold attacks already played, and are not gone back to
     private long _computed;             // output frames built
     private long _emitted;              // output frames handed out
     private int _blockPos, _blockLength;
@@ -106,12 +115,15 @@ public sealed class TimeStretcher
         _hop = Math.Max(16, (int)Math.Round(sampleRate * options.WindowMilliseconds / 2000));
         _search = (int)Math.Round(sampleRate * options.SearchMilliseconds / 1000);
         _stride = Math.Max(1, sampleRate / 24_000);
+        _lead = (int)Math.Round(sampleRate * 0.002);
+        _tail = (int)Math.Round(sampleRate * 0.008);
+        _minFade = Math.Max(1, (int)Math.Round(sampleRate * 0.008));
+        _drift = (int)Math.Round(sampleRate * 0.040);
         // The most a step can need at MaxRate, from the oldest frame kept to the newest frame read.
-        _cap = (int)(MaxRate + 1) * _hop + 2 * _search + 16 + Math.Max(_hop, 1024);
+        _cap = (int)(MaxRate + 2) * _hop + 2 * _search + _drift + 16 + Math.Max(_hop, 1024);
         _buf = new float[_cap * channels];
         _block = new float[_hop * channels];
-        _fade = new float[_hop];
-        for (int i = 0; i < _hop; i++) _fade[i] = (float)(0.5 - 0.5 * Math.Cos(Math.PI * i / _hop));
+        _attacks = new AttackDetector(sampleRate, channels, _cap);
         Reset();
     }
 
@@ -141,18 +153,23 @@ public sealed class TimeStretcher
     /// <summary>
     /// The most input, in source frames, that must have been fed beyond an output frame's source position before that
     /// frame can be produced, at the current rate. The output itself is not delayed: output frame 0 is source frame 0.
-    /// Half a window at rate 1; otherwise about half a window times max(1, rate) plus the search range (up to a whole
-    /// window over the first few steps of a slowed stream).
+    /// Half a window at rate 1; otherwise about half a window times max(1, rate) plus the search range and a few
+    /// milliseconds for finding attacks (more over the first steps of a slowed stream and just after an attack).
     /// </summary>
     public int LatencyFrames
     {
         get
         {
             double position = PositionOf(_computed);
-            long continuation = _previous + _hop;
-            if (_rate == 1 && continuation == (long)Math.Ceiling(position)) return _hop;
-            // The second term matters only at the start of a slowed stream, where segments cannot begin before frame 0.
-            return (int)Math.Max(Math.Ceiling(_hop * Math.Max(1, _rate)) + _search + 1, continuation + _hop - (long)position);
+            if (_rate == 1)
+            {
+                return _continuation == (long)Math.Ceiling(position) ? _hop : (int)Math.Max(_hop, _continuation + _hop - (long)position);
+            }
+
+            long nominal = Nominal(position, _rate);
+            var (_, high) = Range(nominal);
+            long reach = Math.Max(_continuation, high) + _hop - (long)position;
+            return (int)Math.Max(Math.Ceiling(_hop * Math.Max(1, _rate)) + _search + 1, reach) + _lead + _attacks.BlockFrames;
         }
     }
 
@@ -255,7 +272,9 @@ public sealed class TimeStretcher
         _origin = 0;
         _count = 0;
         _totalIn = 0;
-        _previous = -_hop;   // so that the first step continues from source frame 0
+        _continuation = 0;
+        _played = 0;
+        _attacks.Reset();
         _computed = 0;
         _emitted = 0;
         _blockPos = 0;
@@ -291,6 +310,25 @@ public sealed class TimeStretcher
     /// Builds the next step once the previous one has been handed out. Returns 0 when a step was built (or the stream
     /// is drained, leaving the block empty), else the number of source frames that must have arrived first.
     /// </summary>
+    // The segment built now is centred half a window ahead, at the position of the next step.
+    private long Nominal(double position, double rate) => (long)Math.Floor(position + _hop * rate + 0.5) - _hop;
+
+    // Where the next segment may start: around the nominal position, but not back over an attack already played.
+    private (long Low, long High) Range(long nominal)
+    {
+        long low = Math.Max(0, nominal - _search);
+        long high = Math.Max(low, nominal + _search);
+        if (_ending) high = Math.Max(low, Math.Min(high, _totalIn - _hop));
+        if (_played > low && _played - nominal <= _drift)
+        {
+            low = _played;
+            high = Math.Max(high, low);
+        }
+
+        return (low, high);
+    }
+
+    // Builds the next step of output into _block. Returns the input, in frames from Reset, it is waiting for, else 0.
     private long Build()
     {
         _blockPos = _blockLength = 0;
@@ -300,20 +338,15 @@ public sealed class TimeStretcher
         // At rate 1 the timeline is put on a whole frame (upwards, so it never runs backwards): output equals input.
         if (newRate == 1) position = Math.Ceiling(position);
 
-        // The segment built now is centred half a window ahead, at the position of the next step.
-        long nominal = (long)Math.Floor(position + _hop * newRate + 0.5) - _hop;
-        long continuation = _previous + _hop;
+        long nominal = Nominal(position, newRate);
+        long continuation = _continuation;
         long low = nominal, high = nominal;
-        if (newRate != 1)
-        {
-            low = Math.Max(0, nominal - _search);
-            high = Math.Max(low, nominal + _search);
-            if (_ending) high = Math.Max(low, Math.Min(high, _totalIn - _hop));
-        }
+        if (newRate != 1) (low, high) = Range(nominal);
 
         if (!_ending)
         {
-            long need = Math.Max(continuation, high) + _hop;
+            // Attacks must be known as far as the step can read.
+            long need = Math.Max(continuation, high) + _hop + (newRate == 1 ? 0 : _lead + _attacks.BlockFrames);
             if (need > _totalIn) return need;
         }
 
@@ -328,7 +361,11 @@ public sealed class TimeStretcher
             PadTo(Math.Max(continuation, high) + _hop, position);
         }
 
-        long start = high == low ? low : BestMatch(continuation, low, high, nominal);
+        long start = continuation;
+        int fadeFrom = 0, fadeTo = _hop;
+        if (newRate != 1) start = Place(continuation, low, high, nominal, ref fadeFrom, ref fadeTo);
+        else if (high != low) start = low;
+
         var from = _buf.AsSpan((int)(continuation - _origin) * _channels, length * _channels);
         var to = _buf.AsSpan((int)(start - _origin) * _channels, length * _channels);
         if (start == continuation)
@@ -337,27 +374,74 @@ public sealed class TimeStretcher
         }
         else
         {
-            for (int i = 0, k = 0; i < length; i++)
-            {
-                float w = _fade[i];
-                for (int c = 0; c < _channels; c++, k++) _block[k] = from[k] + w * (to[k] - from[k]);
-            }
+            Crossfade(from, to, fadeFrom, fadeTo);
         }
 
-        _previous = start;
+        _continuation = start + length;
         _blockLength = length;
         _computed += length;
         return 0;
     }
 
-    /// <summary>The start in [low, high] whose first half window is most like the natural continuation of the output.</summary>
+    // Chooses where the next segment starts, and where in the step the change over to it happens, so that the next attack
+    // is neither faded nor played twice.
+    private long Place(long continuation, long low, long high, long nominal, ref int fadeFrom, ref int fadeTo)
+    {
+        if (_attacks.TryNext(Math.Max(_played, continuation) + _lead, out long at))
+        {
+            long attack = at - _lead, over = at + _tail;
+            if (attack < continuation + _hop)
+            {
+                // It is in the outgoing segment: keep that until the attack is over, if there is room to change over after.
+                long hold = over - continuation;
+                if (hold <= _hop - _minFade && over <= high)
+                {
+                    fadeFrom = (int)hold;
+                    _played = over;
+                    return BestMatch(continuation, Math.Max(low, over), high, nominal);
+                }
+
+                _played = continuation + _hop;
+                return continuation;
+            }
+
+            long earliest = Math.Max(0, attack - _hop + _lead + _tail), latest = attack - _minFade;
+            if (earliest <= high && latest >= earliest && nominal - latest <= _drift)
+            {
+                // It would be skipped, or faded in: take a segment that holds it, and change over before it.
+                long first = Math.Max(earliest, low), last = Math.Min(latest, high);
+                if (first > last) first = last = low > latest ? latest : earliest;
+                long chosen = BestMatch(continuation, first, last, nominal);
+                fadeTo = (int)Math.Min(_hop, attack - chosen);
+                _played = over;
+                return chosen;
+            }
+        }
+
+        return BestMatch(continuation, low, high, nominal);
+    }
+
+    // Raised cosine from one segment to the other between two frames of the step. The gain makes up the level that is lost
+    // where the two are unlike (noise, unvoiced speech).
+    private void Crossfade(ReadOnlySpan<float> from, ReadOnlySpan<float> to, int fadeFrom, int fadeTo)
+    {
+        double energies = (double)StretchKernels.Dot(from, from) * StretchKernels.Dot(to, to);
+        float likeness = energies > 0 ? (float)Math.Clamp(StretchKernels.Dot(from, to) / Math.Sqrt(energies), 0, 1) : 0;
+        float step = 1f / Math.Max(1, fadeTo - fadeFrom);
+        for (int i = 0, k = 0; k < from.Length; i++)
+        {
+            float w = 0.5f - 0.5f * MathF.Cos(MathF.PI * Math.Clamp((i - fadeFrom) * step, 0, 1));
+            float gain = 1 / MathF.Sqrt((1 - w) * (1 - w) + w * w + 2 * w * (1 - w) * likeness);
+            for (int c = 0; c < _channels; c++, k++) _block[k] = gain * (from[k] + w * (to[k] - from[k]));
+        }
+    }
+
     private long BestMatch(long continuation, long low, long high, long nominal)
     {
         // The continuation itself is a perfect match.
         if (continuation >= low && continuation <= high) return continuation;
 
-        int length = _hop * _channels;
-        var target = _buf.AsSpan((int)(continuation - _origin) * _channels, length);
+        var target = _buf.AsSpan((int)(continuation - _origin) * _channels, _hop * _channels);
         // Keeps rounding in the running energy from inflating the score of a nearly silent candidate.
         double floor = 1e-4 * StretchKernels.Dot(target, target) + 1e-12;
         long best = Math.Clamp(nominal, low, high);
@@ -373,8 +457,8 @@ public sealed class TimeStretcher
 
         if (_stride > 1)
         {
-            long from = Math.Max(low, best - _stride + 1), to = Math.Min(high, best + _stride - 1);
-            for (long p = from; p <= to; p++)
+            long first = Math.Max(low, best - _stride + 1), last = Math.Min(high, best + _stride - 1);
+            for (long p = first; p <= last; p++)
             {
                 double score = Score(target, p, Energy(p, _hop), floor, nominal);
                 if (score > bestScore) { bestScore = score; best = p; }
@@ -383,16 +467,12 @@ public sealed class TimeStretcher
         return best;
     }
 
-    /// <summary>
-    /// Normalised cross-correlation (up to the constant factor of the target's energy), weighted down with the square
-    /// of the distance from the nominal position.
-    /// </summary>
     private double Score(ReadOnlySpan<float> target, long start, double energy, double floor, long nominal)
     {
         double match = StretchKernels.Dot(target, _buf.AsSpan((int)(start - _origin) * _channels, target.Length))
             / Math.Sqrt(Math.Max(0, energy) + floor);
         double distance = (start - nominal) / (double)Math.Max(1, _search);
-        double weight = 1 - FarPenalty * distance * distance;
+        double weight = Math.Max(0.1, 1 - FarPenalty * distance * distance);
         return match > 0 ? match * weight : match / weight;
     }
 
@@ -417,6 +497,7 @@ public sealed class TimeStretcher
     {
         if (_count + frames > _cap) Compact(PositionOf(_computed));
         input.CopyTo(_buf.AsSpan(_count * _channels));
+        _attacks.Add(input);
         _count += frames;
         _totalIn += frames;
     }
@@ -433,8 +514,8 @@ public sealed class TimeStretcher
 
     private void Compact(double position)
     {
-        // No later step reads more than half a window plus the search range behind the current position.
-        long keep = (long)position - _hop - _search - 4;
+        // No later step reads further behind the current position than this.
+        long keep = (long)position - 2 * _hop - _search - _drift - 8;
         int drop = (int)Math.Clamp(keep - _origin, 0, _count);
         _buf.AsSpan(drop * _channels, (_count - drop) * _channels).CopyTo(_buf);
         _origin += drop;

@@ -297,7 +297,8 @@ public class TimeStretcherTests
         foreach (double rate in new[] { 0.25, 1, 1.5, 4 })
         {
             var s = new TimeStretcher(Rate, 1) { Rate = rate };
-            int steady = rate == 1 ? 960 : (int)Math.Ceiling(960 * Math.Max(1, rate)) + 577;
+            // Half a window times the rate (at least once), the search range and 4 ms to find attacks.
+            int steady = rate == 1 ? 960 : (int)Math.Ceiling(960 * Math.Max(1, rate)) + 577 + 192;
             Assert.InRange(s.LatencyFrames, steady, Math.Max(steady, 1920));
             var x = Noise(Rate);
             var one = new float[1];
@@ -312,6 +313,75 @@ public class TimeStretcherTests
             }
             Assert.Equal(steady, s.LatencyFrames);
         }
+    }
+
+    // A quiet tone with a 5 ms noise burst, like a consonant or a drum hit, every 0.37 s.
+    private static float[] Bursts(out float[] burst, out int[] at)
+    {
+        var x = new float[Rate * 4];
+        for (int i = 0; i < x.Length; i++) x[i] = 0.02f * MathF.Sin(i * 0.02f);
+        burst = Noise(240, 7);
+        at = Enumerable.Range(0, 10).Select(n => 9000 + n * 17_777).ToArray();
+        foreach (int p in at)
+            for (int i = 0; i < burst.Length; i++) x[p + i] += burst[i];
+        return x;
+    }
+
+    // Where the burst appears in the output, at any level above a third of its own.
+    private static List<int> Copies(float[] output, float[] burst)
+    {
+        double own = burst.Sum(v => (double)v * v);
+        var found = new List<int>();
+        for (int p = 0; p + burst.Length <= output.Length; p++)
+        {
+            double dot = 0, energy = 0;
+            for (int i = 0; i < burst.Length; i++)
+            {
+                dot += output[p + i] * burst[i];
+                energy += output[p + i] * (double)output[p + i];
+            }
+
+            if (dot > 0.9 * Math.Sqrt(own * energy) && energy > own / 9 && (found.Count == 0 || p - found[^1] > burst.Length)) found.Add(p);
+        }
+
+        return found;
+    }
+
+    [Theory]
+    [InlineData(0.5)]
+    [InlineData(0.75)]
+    [InlineData(1.25)]
+    [InlineData(1.5)]
+    [InlineData(2.0)]
+    public void Attacks_ArePlayedOnceAndWhole(double rate)
+    {
+        var x = Bursts(out var burst, out var at);
+        var y = Run(new TimeStretcher(Rate, 1) { Rate = rate }, x);
+        var copies = Copies(y, burst);
+
+        Assert.Equal(at.Length, copies.Count);
+        for (int n = 0; n < at.Length; n++)
+        {
+            // Near its place on the timeline, and at full level.
+            Assert.InRange(copies[n], at[n] / rate - 2400, at[n] / rate + 2400);
+            double level = 0, own = 0;
+            for (int i = 0; i < burst.Length; i++)
+            {
+                level += y[copies[n] + i] * (double)y[copies[n] + i];
+                own += x[at[n] + i] * (double)x[at[n] + i];
+            }
+
+            Assert.InRange(level / own, 0.8, 1.25);
+        }
+    }
+
+    [Fact]
+    public void Attacks_DoNotMakeOutputDependOnTheSplit()
+    {
+        var x = Bursts(out _, out _);
+        (long, double)[] changes = [(5000, 0.5), (30_000, 2), (60_000, 1), (70_000, 0.75), (90_000, 1.5)];
+        var whole = Run(new TimeStretcher(Rate, 1), x, 0, changes);
+        for (int seed = 1; seed <= 3; seed++) Assert.Equal(whole, Run(new TimeStretcher(Rate, 1), x, seed, changes));
     }
 
     [Fact]

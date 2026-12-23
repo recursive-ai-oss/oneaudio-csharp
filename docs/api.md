@@ -125,12 +125,12 @@ for (int n; (n = stretcher.Flush(output)) > 0;) Send(output.AsSpan(0, n * 2));
 stretcher.Reset(seekTargetFrame);
 ```
 
-- **Position:** `OutputFrames` counts the frames written since construction or `Reset`; `TryGetSourcePosition` maps any of them (back to the last 1024 rate changes) to a continuous timeline that advances by the rate per output frame. The audio at that frame comes from within the search range plus |rate - 1| half windows of it.
+- **Position:** `OutputFrames` counts the frames written since construction or `Reset`; `TryGetSourcePosition` maps any of them (back to the last 1024 rate changes) to a continuous timeline that advances by the rate per output frame. The audio at that frame comes from within half a window of it, give or take the search range; around an attack it may be up to about 40 ms away.
 - **Exactness:** at rate 1 the output is the input sample for sample; after a change back to 1 this holds from the second step on. At a constant rate N input frames give N / rate output frames, rounded up. The output does not depend on how input and output are split into calls.
-- **Latency:** the output is not delayed, but a frame needs `LatencyFrames` source frames of look-ahead: 20 ms at rate 1; about 20 ms × max(1, rate) + 12 ms otherwise (defaults).
+- **Latency:** the output is not delayed, but a frame needs `LatencyFrames` source frames of look-ahead: 20 ms at rate 1; about 20 ms × max(1, rate) + 16 ms otherwise (defaults), up to a window more just after an attack or over the first steps of a slowed stream.
 - **Options:** `WindowMilliseconds` (default 40) and `SearchMilliseconds` (default 12).
 - **Real time:** everything is allocated by the constructor; nothing allocates or blocks afterwards. One thread at a time.
-- **Limits:** quality is best from 0.5 to 2 times. Time-domain overlap-add keeps one dominant periodicity, so dense polyphonic music can sound rough or warbly, and sharp transients can double when slowed or drop when sped up.
+- **Limits:** quality is best from 0.5 to 2 times. Time-domain overlap-add keeps one dominant periodicity, so dense polyphonic music can sound rough or warbly. Attacks (consonant bursts, drum hits) are found and played once, but soft ones, and some that follow closely on another, can still double when slowed or drop when sped up.
 
 ## Loudness
 
