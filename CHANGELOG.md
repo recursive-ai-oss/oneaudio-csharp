@@ -45,6 +45,8 @@ versions follow [Semantic Versioning](https://semver.org/) once 1.0.0 is release
   channels were ignored in favour of the default layout.
 - **Ogg Opus: a packet of no bytes** replaced the sound that followed it. It is now passed over.
 - **Ogg Opus end trimming** longer than the last packet was only partly applied; it now covers the whole last page.
+- **AAC noise substitution** used related noise in neighbouring frames, which left some low bands up to 0.3 dB too quiet. AAC
+  files that use it decode to different (equally valid) noise than before.
 
 ## [1.9.1] - 2026-12-21
 
