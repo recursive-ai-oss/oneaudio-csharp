@@ -41,6 +41,9 @@ internal sealed class VorbisStreamBuilder
     public bool Coupling { get; init; } = true;
     public int Seed { get; init; } = 1;
 
+    /// <summary>Residue classifications declared; the two-entry class book is only large enough for two.</summary>
+    public int Classifications { get; init; } = 2;
+
     /// <summary>
     /// Residue partition size. For residue type 2 it must be a multiple of the channel count: libvorbis restarts the
     /// channel interleave at every partition, which only agrees with the specification's single flat vector when the
@@ -117,10 +120,11 @@ internal sealed class VorbisStreamBuilder
 
         w.Write(0, 6); w.Write(ResidueType, 16);        // one residue
         w.Write(0, 24); w.Write(1 << 20, 24); w.Write(PartitionSize - 1, 24); // begin 0, end past any block
-        w.Write(1, 6);                                  // two classifications
+        w.Write(Classifications - 1, 6);
         w.Write(0, 8);                                  // class book 0
         w.Write(0, 3); w.Write(0, 1);                   // class 0: no passes
         w.Write(1, 3); w.Write(0, 1);                   // class 1: pass 0
+        for (int i = 2; i < Classifications; i++) { w.Write(0, 3); w.Write(0, 1); }
         w.Write(1, 8);                                  // pass 0 uses book 1
 
         w.Write(0, 6); w.Write(0, 16);                  // one mapping
