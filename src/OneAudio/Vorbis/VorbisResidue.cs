@@ -23,6 +23,14 @@ internal sealed class VorbisResidue
         res._classifications = (int)r.Read(6) + 1;
         res._classBook = (int)r.Read(8);
         if (res._classBook >= books.Length) throw new AudioFormatException("Vorbis residue class book is out of range.");
+        // Section 8.6.1: the class book must have an entry for every combination of the classes one of its words holds.
+        var classWords = books[res._classBook];
+        long combinations = 1;
+        for (int i = 0; i < classWords.Dimensions && res._classifications > 1; i++)
+        {
+            combinations *= res._classifications;
+            if (combinations > classWords.Entries) throw new AudioFormatException("Vorbis residue class book has too few entries.");
+        }
         var cascade = new int[res._classifications];
         for (int i = 0; i < cascade.Length; i++)
         {

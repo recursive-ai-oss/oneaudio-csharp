@@ -20,6 +20,10 @@ versions follow [Semantic Versioning](https://semver.org/) once 1.0.0 is release
 
 - **Limits now apply where documented:** `MaxPacketBytes` to AAC, AMR, MP3 files and FLAC frames and packets; `MaxMetadataBytes`
   to FLAC STREAMINFO and the Vorbis setup header; `MaxSetupBytes` to FLAC frame buffers.
+- **A lost or damaged Ogg page leaves silence in its place** (Vorbis, Opus), so the audio that follows keeps its position and a file delivers its stated length. It was played early by the length of the loss.
+- **Opus: a stream whose granule positions start late** (cut from a longer one, RFC 7845 section 4.5) no longer counts that offset in `LengthFrames`, and its end is trimmed and its seeks land correctly. Chained files are handled link by link.
+- **Ogg FLAC with an unknown header packet count** (0, RFC 9639 section 10.1) is read; it was refused.
+- **A Vorbis residue whose class book has too few entries** (Vorbis I, section 8.6.1) is refused when the stream is opened.
 - **Decoder setup in chained streams is bounded** in proportion to the bytes read (see `AudioLimits.MaxSetupBytes`), and links of
   the same shape share their buffers.
 - **Decoders carry on when a packet source that ran out has packets again.** A source that is still receiving data may return false from `IPacketSource.TryReadPacket` and deliver more later: the Opus, Vorbis and Ogg FLAC decoders stayed ended after the first false, and they now ask again on the next read. A seek that runs out of packets before reaching its target (Ogg FLAC, AMR, Vorbis over another packet source) is completed by later reads instead of being cut short. The output is the same as an uninterrupted decode. Creating a decoder still needs the header packets (and, for AAC, the access units it probes) to be there.
@@ -38,7 +42,7 @@ versions follow [Semantic Versioning](https://semver.org/) once 1.0.0 is release
 - **ADTS frames with several raw data blocks** were refused.
 - **A large ID3v2 tag in front** (more than the bytes used to recognise a file) left ADTS and FLAC files unrecognised by
   `AudioDecoder.Open`, and `FlacDecoder.Open` did not accept a FLAC stream behind a tag of any size.
-- **A FLAC file with a missing frame** played the later audio early. Silence now stands in for the frames that are missing.
+- **A FLAC file with a missing frame** (or an Ogg FLAC file with a lost page) played the later audio early. Silence now stands in for the frames that are missing.
 - **A FLAC file cut between two frames** ended without an error. Everything that is there is returned, then `Read` throws
   `AudioFormatException`, as for a file cut inside a frame.
 - **FLAC channel masks** (`WAVEFORMATEXTENSIBLE_CHANNEL_MASK`) of 0, with side speakers or with fewer speakers than

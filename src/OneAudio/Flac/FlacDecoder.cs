@@ -27,7 +27,7 @@ namespace OneAudio.Flac;
 /// <b>Strictness.</b> Every frame is checked against its CRC-8 and CRC-16. A frame that changes the sample rate,
 /// channel count or bit depth, exceeds the STREAMINFO block size or maximum frame size, or pushes the stream past the STREAMINFO sample
 /// count is rejected with <see cref="AudioFormatException"/> after the frames before it have been delivered.
-/// In a native stream, frames missing from the numbering are replaced by silence (at most <see cref="AudioLimits.MaxSamples"/> at a
+/// In a native or Ogg stream, frames missing from the numbering are replaced by silence (at most <see cref="AudioLimits.MaxSamples"/> at a
 /// time), and a stream that ends between frames before the STREAMINFO sample count is also an <see cref="AudioFormatException"/>.
 /// A STREAMINFO sample count of 0 means "unknown": <see cref="LengthFrames"/> is then -1 (or the container's figure for
 /// Ogg). Metadata the decoder does not use (pictures, cue sheets, padding, application blocks) is skipped without
@@ -198,8 +198,9 @@ public sealed class FlacDecoder : IAudioDecoder
     {
         if (!packets.TryReadPacket(out var first)) throw new AudioFormatException("Missing Ogg FLAC identification header.");
         var si = ParseIdentification(first.Data, limits, out int headerPackets);
+        if (packets is OggPacketSource) headerPackets = HeaderPackets(first.Data, headerPackets);
         var dec = new FlacDecoder(si, limits, packets, null, false);
-        dec.ReadMetadataPackets(headerPackets, readComments: true);
+        headerPackets = dec.ReadMetadataPackets(headerPackets, readComments: true);
         if (dec._ogg is { CanSeek: true } ogg)
         {
             // Learn every link's format from its headers so runs of identical links can be played through and seeks can cross them.
@@ -241,15 +242,27 @@ public sealed class FlacDecoder : IAudioDecoder
         return FlacStreamInfo.Parse(d.Slice(17, FlacStreamInfo.Size), limits);
     }
 
-    /// <summary>Reads the metadata packets that follow an identification packet; the first link's comments are kept.</summary>
-    private void ReadMetadataPackets(int count, bool readComments)
+    // In Ogg a header count of 0 means "unknown" (RFC 9639 section 10.1), returned as -1: unless STREAMINFO is marked as the
+    // last block, the headers run up to the block that is. Other containers pass STREAMINFO alone and count 0.
+    private static int HeaderPackets(ReadOnlySpan<byte> identification, int count) =>
+        count == 0 && (identification[13] & 0x80) == 0 ? -1 : count;
+
+    /// <summary>
+    /// Reads the metadata packets that follow an identification packet, <paramref name="count"/> of them or, when it is
+    /// negative, up to the last block; the first link's comments are kept. Returns how many there were.
+    /// </summary>
+    private int ReadMetadataPackets(int count, bool readComments)
     {
-        for (int i = 0; i < count; i++)
+        int read = 0;
+        while (count < 0 || read < count)
         {
             if (!_packets!.TryReadPacket(out var p)) throw EndsInHeaders();
             int type = CheckMetadataPacket(p.Data);
+            _limits.CheckContainerElements(++read);
             if (readComments && type == 4 && !_haveComments && p.Data.Length - 4 <= _limits.MaxMetadataBytes) ParseVorbisComment(p.Data[4..]);
+            if (count < 0 && (p.Data[0] & 0x80) != 0) break;
         }
+        return read;
     }
 
     private static AudioFormatException EndsInHeaders() => new("Ogg FLAC stream ends inside its headers.");
@@ -340,7 +353,7 @@ public sealed class FlacDecoder : IAudioDecoder
     /// </summary>
     private bool ContinueLink(long runPosition)
     {
-        for (; _nextLinkHeaders > 0; _nextLinkHeaders--)
+        while (_nextLinkHeaders != 0)
         {
             if (!_packets!.TryReadPacket(out var p))
             {
@@ -349,6 +362,8 @@ public sealed class FlacDecoder : IAudioDecoder
                 throw EndsInHeaders();
             }
             CheckMetadataPacket(p.Data);
+            if (_nextLinkHeaders > 0) _nextLinkHeaders--;
+            else if ((p.Data[0] & 0x80) != 0) _nextLinkHeaders = 0;
         }
         var si = _nextLink!;
         _nextLink = null;
@@ -553,6 +568,7 @@ public sealed class FlacDecoder : IAudioDecoder
 
         FlacFrameHeader h = default;
         int used = 0, discard = 0;
+        bool lost = _packets is null; // whether frames can be missing before this one
         if (_packets is not null)
         {
             while (true)
@@ -566,7 +582,9 @@ public sealed class FlacDecoder : IAudioDecoder
                 if (!_packets.TryReadPacket(out var pkt)) return false;
                 if (pkt.IsHeader)
                 {
+                    _hasPrevious = false; // a new link numbers its frames from the start
                     _nextLink = ParseIdentification(pkt.Data, _limits, out _nextLinkHeaders);
+                    if (_ogg is not null) _nextLinkHeaders = HeaderPackets(pkt.Data, _nextLinkHeaders);
                     continue;
                 }
                 // Audio past the declared sample count (possible only in a damaged stream) is not delivered.
@@ -575,6 +593,7 @@ public sealed class FlacDecoder : IAudioDecoder
                 if (_fd.Decode(pkt.Data, out h, out used) == FlacFrameStatus.NeedMore)
                     throw new AudioFormatException("Truncated FLAC frame.");
                 discard = pkt.DiscardEndFrames;
+                lost = _ogg is { PacketFollowsGap: true };
                 break;
             }
         }
@@ -597,22 +616,20 @@ public sealed class FlacDecoder : IAudioDecoder
             start = _linkBase + HeaderSample(h);
             _blockStart = start;
         }
-        // Frames that are missing from a native stream show as a jump in the numbering; silence keeps what follows in its place.
+        // Frames that are missing show as a jump in the numbering; silence keeps what follows in its place. A native stream
+        // is checked at every frame, Ogg where the page numbering says that something was lost.
         long gap = 0;
-        if (_packets is null)
+        // Frame numbers only say where a frame sits when STREAMINFO promises one block size (old encoders varied it).
+        if (lost && _hasPrevious && h.Variable == _previous.Variable && (h.Variable || _si.MinBlockSize == _si.MaxBlockSize))
         {
-            // Frame numbers only say where a frame sits when STREAMINFO promises one block size (old encoders varied it).
-            if (_hasPrevious && h.Variable == _previous.Variable && (h.Variable || _si.MinBlockSize == _si.MaxBlockSize))
-            {
-                gap = h.Variable
-                    ? (long)h.Number - (long)_previous.Number - _previous.BlockSize
-                    : ((long)h.Number - (long)_previous.Number - 1) * _si.MaxBlockSize;
-                gap = Math.Max(0, gap);
-                _limits.CheckSamples(gap);
-            }
-            _previous = h;
-            _hasPrevious = true;
+            gap = h.Variable
+                ? (long)h.Number - (long)_previous.Number - _previous.BlockSize
+                : ((long)h.Number - (long)_previous.Number - 1) * _si.MaxBlockSize;
+            gap = Math.Max(0, gap);
+            _limits.CheckSamples(gap);
         }
+        _previous = h;
+        _hasPrevious = true;
         long total = _si.TotalSamples;
         long rel = start + gap - _linkBase;
         int n = h.BlockSize;
@@ -803,6 +820,7 @@ public sealed class FlacDecoder : IAudioDecoder
                 fileFrame = _ogg!.GetLink(link).StartFrame + (frame - _linkBase);
                 UseLink(_linkSi[link]!, _fd.Capacity);
             }
+            Repositioned();
             _packets.SeekToFrame(fileFrame, out long start);
             _ended = false;
             _positionFromHeader = true;

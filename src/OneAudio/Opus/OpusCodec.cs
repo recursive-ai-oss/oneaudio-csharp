@@ -103,7 +103,7 @@ internal sealed class OpusCodec : IAudioCodec
 /// reading; use <see cref="LinkCount"/>, <see cref="GetLinkFormat"/> and <see cref="SelectRun"/> to reach the others.
 /// This is the same rule <see cref="OneAudio.Vorbis.VorbisDecoder"/> follows.
 /// <see cref="LengthFrames"/> is the number of frames reading from the start delivers: the sum over the links of
-/// the first run of (last granule position - that link's pre-skip), or -1 for an unseekable stream.
+/// the first run of (last granule position - that link's starting offset - its pre-skip), or -1 for an unseekable stream.
 /// Seeking is exact across links of the run.
 /// </para>
 /// </summary>
@@ -127,6 +127,12 @@ public sealed class OpusStreamDecoder : IAudioDecoder
     private AudioFormat _format;
     private ChannelMask _mask;
 
+    // A link cut from a longer programme counts its granule positions from a later start (RFC 7845 section 4.5).
+    // _granule and every position derived from it are counted from that start.
+    private long[] _linkStarts = [];   // the offset of every link, found at open; empty when not seekable
+    private long _startOffset;         // the offset of the link being decoded
+    private bool _startKnown;          // false until an unseekable Ogg stream shows its first position
+
     // Chain bookkeeping (seekable Ogg only): the head of every link, and the run being played.
     private readonly OpusHead?[] _linkHeads;
     private int _activeLink;
@@ -138,13 +144,14 @@ public sealed class OpusStreamDecoder : IAudioDecoder
     private int _bufPos;
     private int _bufCount;
     private long _granule;       // 48 kHz position at the end of the last decoded packet, counted from the link start
-    private long _endOffset;     // how far the page positions of the link are ahead of _granule, from the last page before its end
     private long _discardUntil;  // frames before this granule position are not delivered
     private bool _seeked;
     private long _seekStart;
     private long _position;
     private bool _eof;
     private bool _disposed;
+    private long _silence;       // frames of silence still to deliver in place of lost pages
+    private long _filled;        // silence inserted since the link or seek began
     private SourceSeek _landing;
     private const int ShortestFrame = 120; // 2.5 ms at 48 kHz; every Opus packet is a multiple of it
 
@@ -163,15 +170,23 @@ public sealed class OpusStreamDecoder : IAudioDecoder
             // Learn every link's head up front so runs of compatible links can be played through and sought.
             _linkHeads = new OpusHead?[ogg.LinkCount];
             _linkHeads[0] = _head;
+            var starts = new long[_linkHeads.Length];
+            starts[0] = ScanStartOffset(ogg);
             for (int i = 1; i < _linkHeads.Length; i++)
             {
                 ogg.SeekToLink(i);
-                try { _linkHeads[i] = ReadHeaders(packets, limits); }
+                try
+                {
+                    _linkHeads[i] = ReadHeaders(packets, limits);
+                    starts[i] = ScanStartOffset(ogg);
+                }
                 catch (AudioFormatException) { _linkHeads[i] = null; }
             }
+            _linkStarts = starts;
             ogg.SeekToLink(0);
             ReadHeaders(packets, limits);
             SelectRunCore(0);
+            SetupLink();
         }
         else
         {
@@ -181,6 +196,19 @@ public sealed class OpusStreamDecoder : IAudioDecoder
             _length = len >= 0 ? Math.Max(0, len - _head.PreSkip) : -1;
             _runEnd = 0;
         }
+    }
+
+    // The first page that carries a position says how far the link's clock is ahead of its audio. On the last page a
+    // smaller position trims the end instead (RFC 7845 sections 4.4 and 4.5).
+    private static long ScanStartOffset(OggPacketSource ogg)
+    {
+        long samples = 0;
+        for (int count = 0; count < 10_000 && ogg.TryReadPacket(out var p) && !p.IsHeader; count++)
+        {
+            samples += DurationOf(p.Data);
+            if (p.EndFrame >= 0) return ogg.PacketEndsStream ? 0 : Math.Max(0, p.EndFrame - samples);
+        }
+        return 0;
     }
 
     private static OpusHead ReadHeaders(IPacketSource packets, AudioLimits limits)
@@ -295,8 +323,9 @@ public sealed class OpusStreamDecoder : IAudioDecoder
         _length = cum;
     }
 
-    // Frames a link delivers: its last granule position less its pre-skip (RFC 7845 section 4.4).
-    private long AudioFramesOf(int link) => Math.Max(0, _ogg!.GetLink(link).LengthFrames - _linkHeads[link]!.PreSkip);
+    // Frames a link delivers: its last granule position less its starting offset and pre-skip (RFC 7845 section 4).
+    private long AudioFramesOf(int link) =>
+        Math.Max(0, _ogg!.GetLink(link).LengthFrames - (link < _linkStarts.Length ? _linkStarts[link] : 0) - _linkHeads[link]!.PreSkip);
 
     private OpusDecoder[] CreateStreams()
     {
@@ -308,11 +337,13 @@ public sealed class OpusStreamDecoder : IAudioDecoder
     private void SetupLink()
     {
         _granule = 0;
-        _endOffset = 0;
         _discardUntil = _head.PreSkip;
         // RFC 7845 section 5.2: gain is a Q7.8 dB value applied to the output.
         _gain = _head.OutputGainQ8 == 0 ? 1f : (float)Math.Pow(10.0, _head.OutputGainQ8 / (20.0 * 256.0));
         _bufPos = _bufCount = 0;
+        _silence = _filled = 0;
+        _startOffset = _activeLink < _linkStarts.Length ? _linkStarts[_activeLink] : 0;
+        _startKnown = _ogg is null || _activeLink < _linkStarts.Length;
     }
 
     // Speaker bits in the Vorbis channel order of RFC 7845 section 5.1.1.2 / Vorbis I section 4.3.9.
@@ -347,7 +378,19 @@ public sealed class OpusStreamDecoder : IAudioDecoder
         int done = 0;
         while (done < want)
         {
-            if (_bufPos >= _bufCount && !FillBuffer()) break;
+            if (_silence > 0)
+            {
+                int quiet = (int)Math.Min(want - done, _silence);
+                destination.Slice(done * _channels, quiet * _channels).Clear();
+                _silence -= quiet;
+                done += quiet;
+                continue;
+            }
+            if (_bufPos >= _bufCount)
+            {
+                if (!FillBuffer()) break;
+                continue;
+            }
             int n = Math.Min(want - done, _bufCount - _bufPos);
             _decoded.AsSpan(_bufPos * _channels, n * _channels).CopyTo(destination.Slice(done * _channels));
             _bufPos += n;
@@ -385,7 +428,7 @@ public sealed class OpusStreamDecoder : IAudioDecoder
             SetupLink();
         }
         long target = frame - _runStarts[link - _runStart] + _head.PreSkip;
-        long from = Math.Min(Math.Max(0, target - SeekPreRoll), info.LengthFrames);
+        long from = Math.Min(Math.Max(0, target - SeekPreRoll) + _startOffset, info.LengthFrames);
         long start;
         if (ogg is not null) ogg.SeekToFrame(info.StartFrame + from, out start);
         else if (!_landing.TryLand(_src, from, 0, ShortestFrame, 48000, out start))
@@ -397,15 +440,15 @@ public sealed class OpusStreamDecoder : IAudioDecoder
         long startInLink = start - info.StartFrame;
         foreach (var s in _streams) s.Reset();
         _bufPos = _bufCount = 0;
+        _silence = _filled = 0;
         _granule = 0;
-        _endOffset = 0;
         _discardUntil = target;
         // A start of 0 means the first packet is decoded from the link start; otherwise the container reports the
         // position at the end of the first packet it returns, which we decode only to prime the decoder.
         // Other packet sources report where the first packet they return begins.
         if (ogg is null) _granule = startInLink;
         _seeked = ogg is not null && startInLink > 0;
-        _seekStart = startInLink;
+        _seekStart = startInLink - _startOffset;
         _position = frame;
         _eof = false;
     }
@@ -439,8 +482,13 @@ public sealed class OpusStreamDecoder : IAudioDecoder
                 continue;
             }
 
+            if (!_seeked && _ogg is { PacketFollowsGap: true }) BridgeGap(p.Data);
             // RFC 7845 section 3: an Ogg packet of no bytes is malformed and counts no samples.
-            if (_ogg is not null && p.Data.IsEmpty) continue;
+            if (_ogg is not null && p.Data.IsEmpty)
+            {
+                if (_silence > 0) return true;
+                continue;
+            }
             int n = DecodePacket(p.Data);
             long g1 = _granule + n;
             if (_seeked)
@@ -450,30 +498,64 @@ public sealed class OpusStreamDecoder : IAudioDecoder
             }
             long g0 = g1 - n;
             int end = n;
-            if (p.EndFrame >= 0 && p.EndFrame < g1)
+            if (!_startKnown && p.EndFrame >= 0)
+            {
+                _startOffset = _ogg!.PacketEndsStream ? 0 : Math.Max(0, p.EndFrame - g1);
+                _startKnown = true;
+            }
+            long endFrame = p.EndFrame >= 0 ? p.EndFrame - _startOffset : -1;
+            if (p.EndFrame >= 0 && endFrame < g1)
             {
                 // RFC 7845 section 4.4: the final page's position says how much of the last packet is real.
-                end = (int)Math.Max(0, n - (g1 - p.EndFrame));
-                g1 = p.EndFrame;
+                end = (int)Math.Max(0, n - (g1 - endFrame));
+                g1 = endFrame;
             }
-            else if (_ogg is not null)
+            else if (_ogg is { StreamEndGranule: >= 0 and var final })
             {
-                // The trim can be longer than the last packet: it covers all of the final page. A stream whose positions do
-                // not start at zero shows by how much on the pages before.
-                long final = _ogg.StreamEndGranule;
-                if (final >= 0) end = (int)Math.Clamp(final - _endOffset - g0, 0, n);
-                else if (p.EndFrame >= 0) _endOffset = p.EndFrame - g1;
+                // The trim can be longer than the last packet: it covers all of the final page.
+                end = (int)Math.Clamp(final - _startOffset - g0, 0, n);
             }
             // PacketView.DiscardEndFrames: a container-declared trim of this packet's tail (the granule clock still advances by n).
             end = (int)Math.Max(0, end - (long)p.DiscardEndFrames);
             _granule = g1;
             long keepFrom = Math.Clamp(Math.Max(_head.PreSkip, _discardUntil) - g0, 0, n);
-            if (keepFrom >= end) continue;
+            if (keepFrom >= end)
+            {
+                if (_silence > 0) return true; // ahead of whatever the next packet holds
+                continue;
+            }
             _bufPos = (int)keepFrom;
             _bufCount = end;
             return true;
         }
         return false;
+    }
+
+    // The first packet after lost pages. The page's position and the durations of the packets on it say where this one
+    // starts; silence covers the hole, and the streams start afresh.
+    private void BridgeGap(ReadOnlySpan<byte> packet)
+    {
+        var ogg = _ogg!;
+        long start = ogg.PageGranule;
+        if (start < 0 || !_startKnown) return;
+        start -= _startOffset + DurationOf(packet);
+        var at = ogg.RestOfPage;
+        while (ogg.TryPeekPacket(ref at, out var next)) start -= DurationOf(next);
+        long missing = OggGap.Fill(start - _granule, 48000, ref _filled);
+        if (missing == 0) return;
+        _silence = missing - Math.Clamp(Math.Max(_head.PreSkip, _discardUntil) - _granule, 0, missing);
+        _granule = start;
+        foreach (var s in _streams) s.Reset();
+    }
+
+    // 48 kHz samples in a packet (RFC 6716 section 3.1). The streams of a multistream packet last equally long, so the
+    // first one's TOC speaks for all; an unusable packet counts as nothing.
+    private static long DurationOf(ReadOnlySpan<byte> data)
+    {
+        if (data.IsEmpty) return 0;
+        int code = data[0] & 3;
+        int count = code == 0 ? 1 : code < 3 ? 2 : data.Length > 1 ? data[1] & 63 : 0;
+        return Math.Min(count * OpusPacket.SamplesPerFrame(data[0], 48000), MaxFrames);
     }
 
     // Decodes one Ogg packet (all streams of a multistream packet) into _decoded, returns frames.

@@ -94,6 +94,8 @@ public sealed class VorbisDecoder : IAudioDecoder
     private long _skipFrames;
     private long _gpos;
     private long _pos;
+    private long _silence;             // frames of silence still to deliver in place of lost pages
+    private long _filled;              // silence inserted since the link or seek began
     private bool _ended;
     private bool _anchored;
 
@@ -208,6 +210,7 @@ public sealed class VorbisDecoder : IAudioDecoder
         _gpos = off;
         _anchored = _canSeek;
         _skipFrames = Math.Max(0, -off);
+        _filled = 0;
     }
 
     private static void ReadRemainingHeaders(IPacketSource packets, VorbisSetup setup, AudioLimits limits, SetupAllowance? allowance)
@@ -304,6 +307,14 @@ public sealed class VorbisDecoder : IAudioDecoder
         int written = 0;
         while (written < frames)
         {
+            if (_silence > 0)
+            {
+                int quiet = (int)Math.Min(frames - written, _silence);
+                destination.Slice(written * ch, quiet * ch).Clear();
+                _silence -= quiet;
+                written += quiet;
+                continue;
+            }
             if (_outPos >= _outLen)
             {
                 if (!DecodeNext()) break;
@@ -360,8 +371,43 @@ public sealed class VorbisDecoder : IAudioDecoder
                 continue;
             }
             if (!_canSeek) _allowance.Read(p.Data.Length);
+            if (_ogg is { PacketFollowsGap: true } && _anchored && BridgeGap(p.Data))
+            {
+                if (_silence > 0) return true;
+                continue;
+            }
             if (_synth.Decode(p.Data) && Emit(p)) return true;
         }
+    }
+
+    /// <summary>
+    /// Handles the first packet after lost pages. The page's position and the block sizes of the packets on it say where
+    /// this one ends; silence covers everything up to there, and the packet only primes the overlap. False when the
+    /// positions show nothing missing.
+    /// </summary>
+    private bool BridgeGap(ReadOnlySpan<byte> packet)
+    {
+        var ogg = _ogg!;
+        int prev = _setup.PeekBlockSize(packet);
+        long end = ogg.PageGranule;
+        if (prev == 0 || end < 0) return false;
+        var at = ogg.RestOfPage;
+        while (ogg.TryPeekPacket(ref at, out var next))
+        {
+            int n = _setup.PeekBlockSize(next);
+            if (n == 0) continue;
+            end -= prev / 4 + n / 4;
+            prev = n;
+        }
+        long missing = OggGap.Fill(end - _gpos, _format.SampleRate, ref _filled);
+        if (missing == 0) return false;
+        _gpos = end;
+        long skip = Math.Min(_skipFrames, missing);
+        _skipFrames -= skip;
+        _silence = missing - skip;
+        _synth.Reset();
+        _synth.Decode(packet);
+        return true;
     }
 
     /// <summary>Applies the stream clock and the trims to the block just synthesised. False when nothing is left of it.</summary>
@@ -474,6 +520,7 @@ public sealed class VorbisDecoder : IAudioDecoder
         _packets.SeekToFrame(-(long)_packets.PrimingFrames, out _);
         _synth.Reset();
         _outPos = _outLen = 0;
+        _silence = _filled = 0;
         _pos = frame;
         _gpos = 0;
         _anchored = false;
@@ -521,6 +568,7 @@ public sealed class VorbisDecoder : IAudioDecoder
     {
         var ogg = _ogg!;
         _outPos = _outLen = 0;
+        _silence = _filled = 0;
         _pos = frame;
         _skipFrames = 0;
         _nextSetup = null;

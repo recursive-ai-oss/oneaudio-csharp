@@ -195,6 +195,47 @@ public class FramingRecoveryTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void LostOggFlacPageBecomesSilence(bool seekable)
+    {
+        var (file, frames) = SixFrames();
+        var id = new byte[13 + 38];
+        "\u007fFLAC\u0001\0\0\u0001fLaC"u8.CopyTo(id);
+        file.AsSpan(4, 38).CopyTo(id.AsSpan(13)); // the STREAMINFO block and its header
+        id[13] &= 0x7F;
+        List<byte[]> packets = [id, [0x84, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0]];
+        List<long> granules = [0, 0];
+        for (int i = 0; i < 6; i++)
+        {
+            packets.Add(file[frames[i]..(i == 5 ? file.Length : frames[i + 1])]);
+            granules.Add((i + 1) * 1024);
+        }
+        var ogg = new OggBuilder().AddStream(1, packets, granules, maxBody: 100_000, pageBreakAfter: new HashSet<int> { 1, 2, 3, 4, 5, 6 }).ToArray();
+        var pages = OggTestFiles.Pages(ogg);
+        Assert.Equal(8, pages.Count);
+        pages.RemoveAt(4); // the third frame
+        var damaged = Join(pages);
+
+        var registry = new AudioCodecRegistry().AddOgg().AddFlac();
+        var expected = Decode(file);
+        using (var whole = AudioDecoder.Open(new MemoryStream(ogg), registry))
+            Assert.Equal(expected, OggTestFiles.ReadToEnd(whole));
+        Array.Clear(expected, 2 * 2048, 2 * 1024);
+        using var dec = AudioDecoder.Open(seekable ? new MemoryStream(damaged) : new ForwardOnly(damaged), registry);
+        Assert.Equal(expected, OggTestFiles.ReadToEnd(dec));
+        if (!seekable) return;
+        var buffer = new float[2 * 1500];
+        foreach (int target in new[] { 2500, 100, 3000, 5000, 2048, 0 })
+        {
+            dec.Seek(target);
+            int read = dec.Read(buffer);
+            Assert.True(read > 0);
+            Assert.Equal(expected.AsSpan(2 * target, 2 * read).ToArray(), buffer[..(2 * read)]);
+        }
+    }
+
+    [Theory]
     [InlineData("0", 0u)]
     [InlineData("600", 0x600u)]
     [InlineData("7", 3u)]
