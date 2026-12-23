@@ -2,7 +2,7 @@
 
 [Website](https://recursiveai.org/oneaudio/) · [Docs](https://recursiveai.org/oneaudio/docs/) · [Cookbook](https://recursiveai.org/oneaudio/cookbook/)
 
-**Audio for .NET in pure managed code: decode WAV, FLAC, Opus, Vorbis, MP3, AAC and AMR, encode to WAV, FLAC, Opus, AAC and MP3, resample, mix in real time without allocating, measure loudness, and play or record on Windows, macOS, Linux, iOS and Android.** No native codec libraries and no dependencies beyond the .NET base class library, so the same code runs everywhere .NET 10 does, NativeAOT and trimmed apps included. Its decoders are faster than NVorbis, Concentus, NLayer and PureFlac and allocate a fixed few hundred KB where most of those allocate tens of megabytes.
+**Audio for .NET in pure managed code: decode WAV, FLAC, Opus, Vorbis, MP3, AAC and AMR, encode to WAV, FLAC, Opus, AAC and MP3, resample, change playback speed without changing pitch, mix in real time without allocating, measure loudness, and play or record on Windows, macOS, Linux, iOS and Android.** No native codec libraries and no dependencies beyond the .NET base class library, so the same code runs everywhere .NET 10 does, NativeAOT and trimmed apps included. Its decoders are faster than NVorbis, Concentus, NLayer and PureFlac and allocate a fixed few hundred KB where most of those allocate tens of megabytes.
 
 [![NuGet](https://img.shields.io/nuget/v/RecursiveAI.OneAudio.svg)](https://www.nuget.org/packages/RecursiveAI.OneAudio)
 [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
@@ -40,7 +40,7 @@ BenchmarkDotNet on an AMD Ryzen 9 7950X3D, .NET 10. Where it loses: the native `
 
 - **Checked against the references.** The Opus encoder writes the same bytes as the RFC 6716 reference encoder on 269 of 269 configurations. The Opus, MP3, AAC-LC and AMR decoders pass their official conformance tests, HE-AAC matches its reference waveforms, FLAC is bit-exact on the IETF test files, and the loudness meter is within the EBU Tech 3341 and 3342 tolerances. Every parser is fuzzed. [Conformance results](docs/results.md#conformance).
 - **Built for games.** The mixer's render callback allocates nothing and takes no locks: voices, buses, ducking, pitch, loops, crossfades, voice caps with priority, streamed music, filters, reverb and a limiter. 256 stereo voices render in 71 µs per 1024-frame block.
-- **One package, every platform.** Decoding, encoding, resampling, mixing and loudness live in one assembly with no native code; `RecursiveAI.OneAudio.Devices` adds playback and capture over WASAPI, Core Audio, ALSA and AAudio. Formats are registered explicitly, so a trimmed app carries only the codecs it uses.
+- **One package, every platform.** Decoding, encoding, resampling, time stretching, mixing and loudness live in one assembly with no native code; `RecursiveAI.OneAudio.Devices` adds playback and capture over WASAPI, Core Audio, ALSA and AAudio. Formats are registered explicitly, so a trimmed app carries only the codecs it uses.
 - **One call or full control.** `Audio.Load`, `Play`, `Transcode`, `Measure` and `Normalize` cover the common jobs; underneath are streaming decoders with sample-accurate seeking, encoders, resamplers and the mixer, returning the same types.
 - **Broadcast loudness.** ITU-R BS.1770-5 / EBU R 128 momentary, short-term and integrated loudness, loudness range and true peak, live or on a file, plus normalisation to a target.
 

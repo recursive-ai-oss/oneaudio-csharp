@@ -31,8 +31,9 @@ public sealed record TimeStretcherOptions
 /// stay in phase with each other. At a rate of exactly 1 the output is the input, sample for sample.
 /// </para>
 /// <para>
-/// Attacks (a consonant's burst, a drum hit) are found in the input and played once, at full level, where plain overlap-add
-/// would double them when slowing down and fade them out when speeding up.
+/// Attacks (a consonant's burst, a drum hit) that are detected in the input are played once, at full level, where plain
+/// overlap-add would double them when slowing down and fade them out when speeding up. Soft attacks, and some that follow
+/// closely on another, can be missed.
 /// </para>
 /// <para>
 /// Output frame numbers count from construction or the last <see cref="Reset"/>.

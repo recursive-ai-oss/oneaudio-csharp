@@ -5,11 +5,13 @@ versions follow [Semantic Versioning](https://semver.org/) once 1.0.0 is release
 
 ## [Unreleased]
 
+## [1.10.0] - YYYY-MM-DD
+
 ### Added
 
 - **MP3 from a container** (`Mp3Codec`, registered by `AddMp3`): MP3 packets from an `IPacketSource`, such as the audio track of an
   MP4 or video file, decode and seek to the exact sample. `IPacketSource.PrimingFrames` is all that is trimmed from the start.
-- **Pitch-preserving time stretch** (`OneAudio.TimeStretching.TimeStretcher`, `TimeStretcherOptions`): changes the playback speed of a stream of interleaved float audio from 1/16 to 16 times without changing its pitch (waveform similarity overlap-add; best from 0.5 to 2 times). The rate can change while running; at exactly 1 the output is the input; every output frame maps to a source position, for use as a playback clock; channels are cut together so they stay in phase; attacks such as consonant bursts and drum hits are kept whole and not repeated; processing does not allocate.
+- **Pitch-preserving time stretch** (`OneAudio.TimeStretching.TimeStretcher`, `TimeStretcherOptions`): changes the playback speed of a stream of interleaved float audio from 1/16 to 16 times without changing its pitch (waveform similarity overlap-add; best from 0.5 to 2 times). The rate can change while running; at exactly 1 the output is the input; every output frame maps to a source position, for use as a playback clock; channels are cut together so they stay in phase; attacks such as consonant bursts and drum hits, where detected, are kept whole and not repeated; processing does not allocate.
 
 ### Changed
 
