@@ -101,6 +101,37 @@ It also registers `Mp3Codec` for MP3 packets from a container (MP4, video files)
 - **Time alignment:** output frame m is the signal at input time m / ratio; filter delay is compensated. `LatencyFrames` is the look-ahead in output frames: after N input frames about N * ratio - LatencyFrames output frames exist. `Flush` returns the rest (call until it returns 0).
 - **Ratio:** `ResamplerOptions.MinRatio` (default 0.25) and `MaxRatio` (default 16) bound `SetRatio` and size the preallocated state (polyphase memory grows as 1 / MinRatio). `SetRatio` is glitch-free: the read position is continuous. In polyphase modes, a ratio below 1 that moves the cutoff by more than a few percent redesigns the coefficient bank inside `SetRatio` (allocation-free, but roughly 0.3 ms of work at ratio 0.5 to 1), so bend pitch with ratio changes of a few percent per call rather than per frame.
 
+## Time stretching
+
+`TimeStretcher` (in `OneAudio.TimeStretching`) changes playback speed without changing pitch, for interleaved float audio at any sample rate and 1 to 32 channels. `Rate` is source frames per output frame (2 plays twice as fast), 1/16 to 16, and may change at any time; the change applies from the next step of half a window.
+
+```csharp
+var stretcher = new TimeStretcher(48000, 2) { Rate = 1.5 };
+var output = new float[1024 * 2];
+
+// For each decoded block; keep calling until it is used up.
+for (int offset = 0; offset < block.Length;)
+{
+    stretcher.Process(block.AsSpan(offset), output, out int used, out int written);
+    offset += used * 2;
+    Send(output.AsSpan(0, written * 2));
+}
+
+// Playback clock: which source frame is the device playing?
+if (stretcher.TryGetSourcePosition(framesPlayed, out double sourceFrame)) ShowVideoAt(sourceFrame / 48000);
+
+// End of stream: drain. Seek: discard everything and say where the next input starts.
+for (int n; (n = stretcher.Flush(output)) > 0;) Send(output.AsSpan(0, n * 2));
+stretcher.Reset(seekTargetFrame);
+```
+
+- **Position:** `OutputFrames` counts the frames written since construction or `Reset`; `TryGetSourcePosition` maps any of them (back to the last 1024 rate changes) to a continuous timeline that advances by the rate per output frame. The audio at that frame comes from within half a window of it, give or take the search range; around an attack it may be up to about 40 ms away.
+- **Exactness:** at rate 1 the output is the input sample for sample; after a change back to 1 this holds from the second step on. At a constant rate N input frames give N / rate output frames, rounded up. The output does not depend on how input and output are split into calls.
+- **Latency:** the output is not delayed, but a frame needs `LatencyFrames` source frames of look-ahead: 20 ms at rate 1; about 20 ms × max(1, rate) + 16 ms otherwise (defaults), up to a window more just after an attack or over the first steps of a slowed stream.
+- **Options:** `WindowMilliseconds` (default 40) and `SearchMilliseconds` (default 12).
+- **Real time:** everything is allocated by the constructor; nothing allocates or blocks afterwards. One thread at a time.
+- **Limits:** quality is best from 0.5 to 2 times. Time-domain overlap-add keeps one dominant periodicity, so dense polyphonic music can sound rough or warbly. Attacks (consonant bursts, drum hits) are found and played once, but soft ones, and some that follow closely on another, can still double when slowed or drop when sped up.
+
 ## Loudness
 
 `LoudnessMeter(sampleRate, channels, channelMask, truePeak, loudnessRange)` (or from an `AudioFormat`) measures per ITU-R BS.1770-5 and EBU R 128. Feed interleaved float blocks of any size to `Process`; results never depend on how the stream was split into blocks. Everything is allocated in the constructor, so a meter can run on a real-time thread (single thread at a time, no locks).
