@@ -26,7 +26,7 @@ namespace OneAudio.Aac;
 /// <see cref="SbrActive"/> and <see cref="PsActive"/> report what the decoder runs, and <see cref="Format"/> is final from
 /// the moment the decoder is created. For a stream whose config leaves SBR or parametric stereo open (it announces
 /// nothing, or SBR on a mono core without parametric stereo) the decoder reads up to 256 access units at open to see whether
-/// SBR and parametric stereo data are present, unless it is created with <c>probeAtOpen</c> false (or through an
+/// SBR and parametric stereo data are present (not when the config says there is no SBR: <c>sbrPresentFlag</c> 0), unless it is created with <c>probeAtOpen</c> false (or through an
 /// <see cref="AacCodec"/> whose <see cref="AacCodec.ProbeAtOpen"/> is false), which trusts the config. Parametric stereo is
 /// decoded in the baseline profile: the inter-channel and overall phase parameters (IPD/OPD) are parsed and ignored, so a
 /// stream that uses them still decodes, to the output of a baseline decoder. The SBR CRC, when present, is skipped, not
@@ -67,6 +67,9 @@ public sealed class AacDecoder : IAudioDecoder
     private const int CoreFrame = AacFrameDecoder.FrameSize;
     private const int ProbeUnits = 256;
     private const int SbrPreroll = 3;   // extra frames decoded after a seek to settle the SBR filter banks and envelopes
+    // Parametric stereo sends its settings only now and then (every 21 access units in streams seen), nothing of it can be
+    // applied before they arrive, and parameters coded as differences in time need a further interval to come right.
+    private const int PsPreroll = 44;
 
     private readonly IPacketSource _src;
     private readonly AacFrameDecoder _core;
@@ -140,7 +143,7 @@ public sealed class AacDecoder : IAudioDecoder
             if (sbr && coreChannels == 2 && _config.IsDualMonoLayout) throw new UnsupportedAudioFormatException(AacFrameDecoder.DualMonoMessage);
             bool ps = _config.PsSignalled && coreChannels == 1;
             bool downsampled = sbr && _config.ExtensionSampleRate == _config.SampleRate;
-            if (probeAtOpen && !ps && (!sbr || coreChannels == 1)) Probe(coreChannels, ref sbr, ref ps, ref downsampled);
+            if (probeAtOpen && !ps && !_config.SbrDeclaredAbsent && (!sbr || coreChannels == 1)) Probe(coreChannels, ref sbr, ref ps, ref downsampled);
             int rate = sbr && !downsampled ? 2 * _config.SampleRate : _config.SampleRate;
             PsActive = ps;
             _channels = ps ? 2 : coreChannels;
@@ -397,7 +400,7 @@ public sealed class AacDecoder : IAudioDecoder
             return;
         }
 
-        long lead = (_sbr is null ? 1 : 1 + SbrPreroll) * (long)_frame;
+        long lead = (_sbr is null ? 1 : 1 + (PsActive ? PsPreroll : SbrPreroll)) * (long)_frame;
         long lowest = -(long)_src.PrimingFrames;
         long rate = _src.SampleRate > 0 ? _src.SampleRate : Format.SampleRate;
         long grid = Math.Max(1, ToContainer(_frame));

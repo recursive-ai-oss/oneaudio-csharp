@@ -47,6 +47,9 @@ versions follow [Semantic Versioning](https://semver.org/) once 1.0.0 is release
 - **Ogg Opus end trimming** longer than the last packet was only partly applied; it now covers the whole last page.
 - **AAC noise substitution** used related noise in neighbouring frames, which left some low bands up to 0.3 dB too quiet. AAC
   files that use it decode to different (equally valid) noise than before.
+- **HE-AAC v2 after a seek** could have the wrong stereo image until the stream sent its parametric stereo settings again. A
+  seek now decodes further back first.
+- **AAC configs that declare `sbrPresentFlag` 0** were upsampled to twice the rate all the same when the stream carried SBR data.
 
 ## [1.9.1] - 2026-12-21
 
