@@ -165,6 +165,7 @@ public sealed class AmrPacketSource : IPacketSource
             return false;
         }
         long index = _next++;
+        _limits.CheckPacketBytes(1 + size);
         packet = new PacketView(_buffer.AsSpan(0, 1 + size), (index + 1) * SamplesPerFrame, false, index * SamplesPerFrame, SamplesPerFrame);
         return true;
     }

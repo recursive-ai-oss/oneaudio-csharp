@@ -19,6 +19,7 @@ public sealed class OpusDecoder
 
     private readonly int _fs;
     private readonly int _channels;
+    private readonly int _maxPacketBytes = int.MaxValue;
     private readonly SilkDecoder _silk = new();
     private readonly CeltDecoder _celt;
     private readonly float[] _pcmTransition;
@@ -33,6 +34,20 @@ public sealed class OpusDecoder
     private int _frameSize;
     private bool _prevRedundancy;
     private uint _finalRange;
+
+    /// <summary>Creates a decoder that holds its input to <paramref name="limits"/>.</summary>
+    /// <param name="sampleRate">48000 or 24000.</param>
+    /// <param name="channels">1 or 2.</param>
+    /// <param name="limits">Limits; a packet longer than <see cref="AudioLimits.MaxPacketBytes"/> is refused by <c>Decode</c>.</param>
+    /// <exception cref="AudioLimitExceededException">The rate or channel count is over a limit.</exception>
+    public OpusDecoder(int sampleRate, int channels, AudioLimits limits)
+        : this(sampleRate, channels)
+    {
+        ArgumentNullException.ThrowIfNull(limits);
+        limits.CheckSampleRate(sampleRate);
+        limits.CheckChannels(channels);
+        _maxPacketBytes = limits.MaxPacketBytes;
+    }
 
     /// <summary>Creates a decoder.</summary>
     /// <param name="sampleRate">Output rate in Hz: 48000 or 24000.</param>
@@ -106,6 +121,8 @@ public sealed class OpusDecoder
     // consumed reports how many bytes the packet used.
     internal int Decode(ReadOnlySpan<byte> packet, bool selfDelimited, Span<float> pcm, out int consumed)
     {
+        // A self-delimited packet is the start of a longer one, which the caller has checked as a whole.
+        if (!selfDelimited && packet.Length > _maxPacketBytes) throw new AudioLimitExceededException(nameof(AudioLimits.MaxPacketBytes), _maxPacketBytes, packet.Length);
         consumed = packet.Length;
         int cap = pcm.Length / _channels;
         if (packet.IsEmpty) return Conceal(pcm.Slice(0, cap * _channels), Math.Min(cap, _frameSize));

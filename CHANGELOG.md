@@ -9,6 +9,7 @@ versions follow [Semantic Versioning](https://semver.org/) once 1.0.0 is release
 
 ### Added
 
+- **`OpusDecoder(int sampleRate, int channels, AudioLimits limits)`**.
 - **MP3 from a container** (`Mp3Codec`, registered by `AddMp3`): MP3 packets from an `IPacketSource`, such as the audio track of an
   MP4 or video file, decode and seek to the exact sample. `IPacketSource.PrimingFrames` is all that is trimmed from the start.
 - **Pitch-preserving time stretch** (`OneAudio.TimeStretching.TimeStretcher`, `TimeStretcherOptions`): changes the playback speed of a stream of interleaved float audio from 1/16 to 16 times without changing its pitch (waveform similarity overlap-add; best from 0.5 to 2 times). The rate can change while running; at exactly 1 the output is the input; every output frame maps to a source position, for use as a playback clock; channels are cut together so they stay in phase; attacks such as consonant bursts and drum hits, where detected, are kept whole and not repeated; processing does not allocate.
@@ -19,11 +20,46 @@ versions follow [Semantic Versioning](https://semver.org/) once 1.0.0 is release
 
 ### Fixed
 
+- **Limits now apply where documented:** `MaxPacketBytes` to AAC, AMR, MP3 files and FLAC frames and packets; `MaxMetadataBytes`
+  to FLAC STREAMINFO and the Vorbis setup header; `MaxSetupBytes` to FLAC frame buffers.
+- **A lost or damaged Ogg page leaves silence in its place** (Vorbis, Opus), so the audio that follows keeps its position and a file delivers its stated length. It was played early by the length of the loss.
+- **Opus: a stream whose granule positions start late** (cut from a longer one, RFC 7845 section 4.5) no longer counts that offset in `LengthFrames`, and its end is trimmed and its seeks land correctly. Chained files are handled link by link.
+- **Ogg FLAC with an unknown header packet count** (0, RFC 9639 section 10.1) is read; it was refused.
+- **A Vorbis residue whose class book has too few entries** (Vorbis I, section 8.6.1) is refused when the stream is opened.
+- **Decoder setup in chained streams is bounded** in proportion to the bytes read (see `AudioLimits.MaxSetupBytes`), and links of
+  the same shape share their buffers.
 - **Decoders carry on when a packet source that ran out has packets again.** A source that is still receiving data may return false from `IPacketSource.TryReadPacket` and deliver more later: the Opus, Vorbis and Ogg FLAC decoders stayed ended after the first false, and they now ask again on the next read. A seek that runs out of packets before reaching its target (Ogg FLAC, AMR, Vorbis over another packet source) is completed by later reads instead of being cut short. The output is the same as an uninterrupted decode. Creating a decoder still needs the header packets (and, for AAC, the access units it probes) to be there.
 - **The first HE-AAC stream of a process could allocate during steady decoding**, about 1 KB, once, at the first header change that
   used a table not yet built.
 - **A device `Start` that failed in a browser left `Dispose` throwing.** Where the runtime cannot start threads, `Start` now throws a
   `PlatformNotSupportedException` that says to use a manual backend, the device stays unstarted, and `Dispose` is safe.
+- **MP3 with a damaged frame header** also lost the intact frame before it, and everything after came early. The intact frame
+  is now kept and silence stands in for what is lost.
+- **MP3 files that change sampling rate or MPEG version** (two files joined) lost the last frame of the first part and ended
+  without an error. `Read` now returns all of the first part and then throws `UnsupportedAudioFormatException`.
+- **MP3 with an APE tag that has only a footer** lost its last frame.
+- **ADTS files with damage or tags between frames** ended reading with an error at open. ID3 and APE tags are now passed over
+  wherever they stand; reading goes on after damage, with the lost frames kept as time: `AacDecoder` reports the damage, or with
+  `ConcealErrors` conceals it.
+- **ADTS frames with several raw data blocks** were refused.
+- **A large ID3v2 tag in front** (more than the bytes used to recognise a file) left ADTS and FLAC files unrecognised by
+  `AudioDecoder.Open`, and `FlacDecoder.Open` did not accept a FLAC stream behind a tag of any size.
+- **A FLAC file with a missing frame** (or an Ogg FLAC file with a lost page) played the later audio early. Silence now stands in for the frames that are missing.
+- **A FLAC file cut between two frames** ended without an error. Everything that is there is returned, then `Read` throws
+  `AudioFormatException`, as for a file cut inside a frame.
+- **FLAC channel masks** (`WAVEFORMATEXTENSIBLE_CHANNEL_MASK`) of 0, with side speakers or with fewer speakers than
+  channels were ignored in favour of the default layout.
+- **Ogg Opus: a packet of no bytes** replaced the sound that followed it. It is now passed over.
+- **Ogg Opus end trimming** longer than the last packet was only partly applied; it now covers the whole last page.
+- **AAC noise substitution** used related noise in neighbouring frames, which left some low bands up to 0.3 dB too quiet. AAC
+  files that use it decode to different (equally valid) noise than before.
+- **HE-AAC v2 after a seek** could have the wrong stereo image until the stream sent its parametric stereo settings again. A
+  seek now decodes further back first.
+- **AAC configs that declare `sbrPresentFlag` 0** were upsampled to twice the rate all the same when the stream carried SBR data.
+- **HE-AAC: a nearly silent high band got the wrong gain**, which could carry into the loud sound that followed. All SBR and
+  parametric stereo conformance streams are now within the accuracy limit.
+- **An ID3v2 tag over `MaxMetadataBytes`** (large cover art) made MP3, ADTS and FLAC files fail to open. A tag that is only
+  skipped is no longer held to the limit.
 
 ## [1.9.1] - 2026-12-21
 

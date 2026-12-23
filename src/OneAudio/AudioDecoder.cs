@@ -54,11 +54,54 @@ public static class AudioDecoder
             source = new ReplayStream(stream, head[..n].ToArray());
         }
 
-        var format = registry.Detect(head[..n])
+        var format = registry.Detect(head[..n]);
+        if (Mp3.Mp3Decoder.IsId3v2Header(head[..n], out _))
+        {
+            // Tags in front can be longer than the sniffed bytes, and say nothing about what follows: look behind them.
+            var behind = DetectBehindId3(ref source, head[..n], registry, cancellationToken);
+            format = behind ?? format;
+        }
+        format = format
             ?? registry.DetectByExtension(extension)
             ?? throw new UnsupportedAudioFormatException("No registered container format recognises this data.");
         // Replay wrapper must not close the caller's stream if the caller said leaveOpen, or if opening fails.
         return format.Open(source, registry, limits, leaveOpen, cancellationToken);
+    }
+
+    // The format that follows the ID3v2 tags, with the source left at its start. Null when it is not recognised: a seekable
+    // source is then back where it was, a forward-only one past the tags.
+    private static IContainerFormat? DetectBehindId3(
+        ref Stream source, ReadOnlySpan<byte> sniffed, AudioCodecRegistry registry, CancellationToken cancellationToken)
+    {
+        long start = source.CanSeek ? source.Position : 0;
+        Span<byte> head = stackalloc byte[AudioCodecRegistry.SniffBytes];
+        sniffed.CopyTo(head);
+        int n = sniffed.Length;
+        Span<byte> scratch = stackalloc byte[512];
+        for (int tags = 0; tags < 8 && Mp3.Mp3Decoder.IsId3v2Header(head[..n], out long size); tags++)
+        {
+            if (source.CanSeek)
+            {
+                source.Position += Math.Min(size, Math.Max(0, source.Length - source.Position));
+                n = source.ReadAtLeast(head, head.Length, throwOnEndOfStream: false);
+                source.Position -= n;
+            }
+            else
+            {
+                for (long left = size; left > 0;)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    int got = source.Read(scratch[..(int)Math.Min(left, scratch.Length)]);
+                    if (got <= 0) throw new AudioFormatException("The file ends inside its ID3v2 tag.");
+                    left -= got;
+                }
+                n = source.ReadAtLeast(head, head.Length, throwOnEndOfStream: false);
+                source = new ReplayStream(source, head[..n].ToArray());
+            }
+        }
+        var format = registry.Detect(head[..n]);
+        if (format is null && source.CanSeek) source.Position = start;
+        return format;
     }
 
     /// <summary>

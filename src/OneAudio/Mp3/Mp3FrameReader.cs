@@ -1,3 +1,5 @@
+using System.Buffers.Binary;
+
 namespace OneAudio.Mp3;
 
 /// <summary>
@@ -6,6 +8,10 @@ namespace OneAudio.Mp3;
 /// stray 0xFF bytes in ID3 payloads, cover art or damaged data do not pass as frames. Free-format streams, where the
 /// header does not give the length, are measured from the distance to the next header. All memory is the one buffer
 /// allocated at construction.
+/// <para>
+/// Once the first frame is locked, bytes between two frames that are neither a frame nor a tag are damage: <see cref="Next"/>
+/// returns one empty frame (length 0) for each frame they probably held, so that the audio after them keeps its place.
+/// </para>
 /// </summary>
 internal sealed class Mp3FrameReader
 {
@@ -21,6 +27,14 @@ internal sealed class Mp3FrameReader
     private Mp3Header _lock;
     private bool _locked;
     private int _freeSlots;   // free-format frame length without padding, once measured
+    private bool _inSync;     // the read position is where the previous frame said the next one starts
+    private int _previousLength;
+
+    /// <summary>Empty frames still to be returned before the frame at <see cref="Position"/>.</summary>
+    public int PendingLost { get; private set; }
+
+    /// <summary>Set when the search ran into frames of another sampling rate, version or layer: another stream follows.</summary>
+    public bool StreamChanged { get; private set; }
 
     public Mp3FrameReader(Stream stream)
     {
@@ -55,7 +69,13 @@ internal sealed class Mp3FrameReader
 
     public ReadOnlySpan<byte> Peek(int n) => _buf.AsSpan(_start, Math.Min(n, _end - _start));
 
-    public void Advance(int n) => _start += n;
+    /// <summary>Moves past the frame <see cref="Next"/> returned.</summary>
+    public void Advance(int n)
+    {
+        _start += n;
+        _previousLength = n;
+        _inSync = true;
+    }
 
     /// <summary>Skips <paramref name="count"/> bytes, seeking when the stream can.</summary>
     public void Skip(long count)
@@ -67,6 +87,7 @@ internal sealed class Mp3FrameReader
         _bufOffset += buffered;
         if (_stream.CanSeek)
         {
+            count = Math.Min(count, Math.Max(0, _stream.Length - _bufOffset)); // a tag may claim more than the file holds
             _stream.Position = _bufOffset + count;
             _bufOffset += count;
             return;
@@ -82,8 +103,15 @@ internal sealed class Mp3FrameReader
     }
 
     /// <summary>Repositions at an absolute stream offset (seekable streams only).</summary>
-    public void SeekTo(long offset)
+    /// <param name="offset">Where a frame starts.</param>
+    /// <param name="pendingLost">The <see cref="PendingLost"/> to resume with.</param>
+    /// <param name="previousLength">Length of the frame that ends at <paramref name="offset"/>, when there is one.</param>
+    public void SeekTo(long offset, int pendingLost = 0, int previousLength = 0)
     {
+        PendingLost = pendingLost;
+        StreamChanged = false;
+        _previousLength = previousLength;
+        _inSync = true;
         _stream.Position = offset;
         _bufOffset = offset;
         _start = _end = 0;
@@ -99,16 +127,90 @@ internal sealed class Mp3FrameReader
     /// <param name="maxSkip">How many bytes may be discarded before a frame is found; exceeding it ends the search.</param>
     public bool Next(out Mp3Header header, out int length, long maxSkip)
     {
+        header = default;
+        length = 0;
+        if (PendingLost > 0) { PendingLost--; return true; }
         long skipped = 0;
         while (true)
         {
             int have = Ensure(4);
-            if (have < 4) { header = default; length = 0; return false; }
+            if (have < 4) return false;
             var b = _buf.AsSpan(_start, 4);
-            if (b[0] == 0xFF && Mp3Header.TryParse(b, out header) && Accept(header, out length)) return true;
+            if (b[0] == 0xFF && Mp3Header.TryParse(b, out var found))
+            {
+                if (!_locked || found.IsCompatibleWith(_lock))
+                {
+                    if (Accept(found, out length)) { header = found; break; }
+                }
+                else if (_previousLength > 0 && StartsStream(found)) { StreamChanged = true; return false; }
+            }
+            if (_locked && skipped == 0 && TrySkipTag()) continue;
             _start++;
-            if (++skipped > maxSkip) { header = default; length = 0; return false; }
+            _inSync = false;
+            if (++skipped > maxSkip) { length = 0; return false; }
         }
+        if (_locked && skipped > 0 && _previousLength > 0)
+        {
+            // How many frames the damaged stretch held, going by the frames on either side of it.
+            int typical = (_previousLength + length) / 2;
+            int lost = (int)Math.Min((skipped + typical / 2) / typical, int.MaxValue);
+            if (lost > 0)
+            {
+                PendingLost = lost - 1;
+                _inSync = true;
+                header = default;
+                length = 0;
+            }
+        }
+        return true;
+    }
+
+    // ID3 and APE tags between two streams are not damage.
+    private bool TrySkipTag()
+    {
+        int have = Ensure(32);
+        var b = Peek(have);
+        if (Mp3Decoder.IsId3v2Header(b, out long size)) Skip(size);
+        else if (have >= 32 && b.StartsWith("APETAGEX"u8))
+        {
+            // The size field counts the items and the footer, so it is what follows a header.
+            bool isHeader = (BinaryPrimitives.ReadUInt32LittleEndian(b[20..]) & 0x2000_0000) != 0;
+            Skip(32 + (isHeader ? BinaryPrimitives.ReadUInt32LittleEndian(b[12..]) : 0L));
+        }
+        else if (b.StartsWith("TAG+"u8)) Skip(227);
+        else if (b.StartsWith("TAG"u8)) Skip(128);
+        else return false;
+        return true;
+    }
+
+    // Three frames in a row (or two that end the data) that agree with each other are a stream; one is damage.
+    private bool StartsStream(Mp3Header h)
+    {
+        if (h.FrameBytes <= 0) return false;
+        int at = 0;
+        for (int i = 0; i < 2; i++)
+        {
+            at += h.FrameBytes;
+            int have = Ensure(at + 4);
+            if (have < at + 4) return i > 0 && have == at;
+            if (!Mp3Header.TryParse(_buf.AsSpan(_start + at, 4), out var next) || !next.IsCompatibleWith(h) || next.FrameBytes <= 0) return false;
+            h = next;
+        }
+        return true;
+    }
+
+    // Whether a frame that is itself followed by a header starts inside the first <paramref name="len"/> bytes: then the
+    // length that the header at the read position claims is wrong.
+    private bool HidesFrame(int min, int len)
+    {
+        int have = Ensure(len + MaxFrameBytes + 4);
+        for (int q = min; q < len && q + 4 <= have; q++)
+        {
+            if (_buf[_start + q] != 0xFF || !Mp3Header.TryParse(_buf.AsSpan(_start + q, 4), out var h) || !h.IsCompatibleWith(_lock)) continue;
+            int after = q + h.FrameBytes;
+            if (h.FrameBytes > 0 && after + 4 <= have && Mp3Header.TryParse(_buf.AsSpan(_start + after, 4), out var n) && n.IsCompatibleWith(h)) return true;
+        }
+        return false;
     }
 
     private bool Accept(in Mp3Header h, out int length)
@@ -134,7 +236,8 @@ internal sealed class Mp3FrameReader
             {
                 if (nh.IsFreeFormat != h.IsFreeFormat || nh.Layer != 3) return false;
             }
-            else if (!IsTrailer(rest)) return false;
+            // In step with the frame before, the frame is good even if what follows it is damaged or unknown.
+            else if (!IsTrailer(rest) && !(_locked && _inSync && !HidesFrame(h.HeaderBytes + h.SideInfoBytes, len))) return false;
         }
         // One to three bytes after the last frame are padding at the end of the file.
         length = len;

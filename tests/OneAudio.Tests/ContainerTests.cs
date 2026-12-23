@@ -232,9 +232,6 @@ public class ContainerTests
         var zeroChannels = (byte[])d.Clone();
         zeroChannels[2] &= 0xFE; zeroChannels[3] &= 0x3F; // channel_configuration 0
         Assert.Throws<UnsupportedAudioFormatException>(() => AdtsPacketSource.Open(new MemoryStream(zeroChannels)));
-        var blocks = (byte[])d.Clone();
-        blocks[6] |= 1; // two raw data blocks in the first frame
-        Assert.Throws<UnsupportedAudioFormatException>(() => AdtsPacketSource.Open(new MemoryStream(blocks)));
     }
 
     [Fact]

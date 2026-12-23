@@ -53,6 +53,8 @@ public sealed class AacAudioConfig
     /// <summary>True when the config announces spectral band replication, either with object type 5 / 29 or a 0x2b7 sync extension that sets it.</summary>
     public bool SbrSignalled { get; private set; }
 
+    internal bool SbrDeclaredAbsent { get; private set; }
+
     /// <summary>True when the config announces parametric stereo (object type 29 or a 0x548 sync extension that sets it).</summary>
     public bool PsSignalled { get; private set; }
 
@@ -156,7 +158,12 @@ public sealed class AacAudioConfig
             br.Skip(11);
             if (ReadObjectType(ref br, out int ext) && ext == 5 && br.BitsLeft >= 1)
             {
-                if (br.ReadBit())
+                if (!br.ReadBit())
+                {
+                    // 14496-3 1.6.5: sbrPresentFlag 0 declares that there is no SBR, so none is looked for in the stream.
+                    c.SbrDeclaredAbsent = true;
+                }
+                else
                 {
                     c.SbrSignalled = true;
                     if (ReadRate(ref br, out int extRate, out _)) c.ExtensionSampleRate = extRate;

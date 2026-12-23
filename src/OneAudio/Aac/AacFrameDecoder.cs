@@ -115,6 +115,16 @@ internal sealed partial class AacFrameDecoder
 
     // --- one access unit ---------------------------------------------------------------------------------------------
 
+    // The generator is linear, so seeds a fixed step apart would give neighbouring frames related noise, which the overlap-add
+    // turns into a level error. The frame number is mixed first (the finaliser of MurmurHash3).
+    private static uint NoiseSeed(long frameIndex)
+    {
+        uint x = (uint)frameIndex + 0x9E3779B9u;
+        x = (x ^ (x >> 16)) * 0x85EBCA6Bu;
+        x = (x ^ (x >> 13)) * 0xC2B2AE35u;
+        return x ^ (x >> 16);
+    }
+
     /// <summary>
     /// Decodes one access unit into interleaved PCM (1024 frames of <see cref="Channels"/> samples).
     /// <paramref name="frameIndex"/> seeds the noise generator so that decoding from a seek lands on the same noise as a linear decode.
@@ -123,7 +133,7 @@ internal sealed partial class AacFrameDecoder
     /// <exception cref="UnsupportedAudioFormatException">The unit uses a coupling channel, LFE, program config or gain control element.</exception>
     internal void Decode(ReadOnlySpan<byte> unit, Span<float> pcm, long frameIndex)
     {
-        _noiseState = (uint)frameIndex * 2654435761u + 0x9E3779B9u;
+        _noiseState = NoiseSeed(frameIndex);
         var br = new AacBitReader(unit);
         if (!ParseUnit(ref br)) throw TakeError();
         for (int c = 0; c < _channels; c++)

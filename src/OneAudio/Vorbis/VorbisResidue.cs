@@ -23,6 +23,14 @@ internal sealed class VorbisResidue
         res._classifications = (int)r.Read(6) + 1;
         res._classBook = (int)r.Read(8);
         if (res._classBook >= books.Length) throw new AudioFormatException("Vorbis residue class book is out of range.");
+        // Section 8.6.1: the class book must have an entry for every combination of the classes one of its words holds.
+        var classWords = books[res._classBook];
+        long combinations = 1;
+        for (int i = 0; i < classWords.Dimensions && res._classifications > 1; i++)
+        {
+            combinations *= res._classifications;
+            if (combinations > classWords.Entries) throw new AudioFormatException("Vorbis residue class book has too few entries.");
+        }
         var cascade = new int[res._classifications];
         for (int i = 0; i < cascade.Length; i++)
         {
@@ -52,7 +60,7 @@ internal sealed class VorbisResidue
     }
 
     /// <summary>Sizes the classification scratch for the longest block and charges it to the setup budget.</summary>
-    public void Prepare(VorbisCodebook[] books, AudioLimits limits, ref long budget, int channels, int longBlock)
+    public void Prepare(VorbisCodebook[] books, AudioLimits limits, ref long budget, int channels, int longBlock, SetupAllowance? allowance = null)
     {
         long actual = (long)(longBlock / 2) * (Type == 2 ? channels : 1);
         long maxParts = actual / _partitionSize + 1;
@@ -60,6 +68,7 @@ internal sealed class VorbisResidue
         long ints = vectors * (maxParts + books[_classBook].Dimensions);
         limits.CheckSetupBytes(limits.MaxSetupBytes - budget + 4 * ints);
         budget -= 4 * ints;
+        allowance?.Spend(4 * ints);
         _classScratch = new int[ints];
     }
 

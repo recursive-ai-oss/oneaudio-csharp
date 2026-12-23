@@ -60,7 +60,10 @@ public sealed class Mp3Format : IContainerFormat
 /// <para>
 /// <b>Output.</b> Interleaved float, nominal range [-1, 1], neither clipped nor dithered. Frames whose bit-reservoir
 /// data is missing (the start of a stream cut out of a longer one) and frames with undecodable data decode as
-/// silence and the stream continues.
+/// silence and the stream continues. So do stretches of damage between frames: as many frames of silence stand in as they
+/// probably held. A file that goes on at another sampling rate or MPEG version ends the first stream, after which
+/// <see cref="Read"/> throws <see cref="UnsupportedAudioFormatException"/> (not detected when the first stream has a Xing
+/// header giving its length).
 /// </para>
 /// <para>
 /// <b>Seeking.</b> Needs a seekable stream. The first seek away from the start (or opening an untagged file) makes one
@@ -91,13 +94,15 @@ public sealed class Mp3Decoder : IAudioDecoder
     private long _pos;
     private long _length;
     private long _frameCount = -1;
-    private long[] _index = [];
+    private (long Offset, int Lost)[] _index = [];
     private int _indexCount;
     private int _stride = ScanStride0;
     private bool _indexed;
+    private readonly int _leadLength;     // length of the Xing/Info frame that ends where the audio starts
+    private bool _changesAtEnd;           // the index ran into another stream, so the length ends there
     private bool _disposed;
 
-    private Mp3Decoder(Stream stream, bool leaveOpen, Mp3FrameReader reader, Mp3Header first, long audioStart, MpegTag tag, AudioLimits limits, CancellationToken cancellationToken)
+    private Mp3Decoder(Stream stream, bool leaveOpen, Mp3FrameReader reader, Mp3Header first, long audioStart, int leadLength, MpegTag tag, AudioLimits limits, CancellationToken cancellationToken)
     {
         _stream = stream;
         _leaveOpen = leaveOpen;
@@ -106,6 +111,7 @@ public sealed class Mp3Decoder : IAudioDecoder
         _channels = first.Channels;
         _spf = first.SamplesPerFrame;
         _audioStart = audioStart;
+        _leadLength = leadLength;
         Format = new AudioFormat(first.SampleRate, _channels, AudioFormat.DefaultMask(_channels));
         _layer3 = new Mp3Layer3(Mp3FrameReader.MaxFrameBytes);
         _pcm = new float[_spf * _channels];
@@ -119,6 +125,8 @@ public sealed class Mp3Decoder : IAudioDecoder
         {
             BuildIndex(cancellationToken);
             frames = _frameCount;
+            _changesAtEnd = _reader.StreamChanged;
+            _reader.SeekTo(_audioStart, previousLength: _leadLength);
         }
         if (frames >= 0)
         {
@@ -153,14 +161,14 @@ public sealed class Mp3Decoder : IAudioDecoder
     /// Opens an MP3 stream. Most callers go through <see cref="AudioDecoder.Open"/> with <c>AddMp3()</c> registered.
     /// </summary>
     /// <param name="stream">Readable stream positioned at the start of the file.</param>
-    /// <param name="limits">Limits; <see cref="AudioLimits.Default"/> when null. ID3v2 tags larger than
-    /// <see cref="AudioLimits.MaxMetadataBytes"/> are refused (they are skipped without being read into memory, so the
-    /// limit only bounds the time a hostile file can cost), as is a first frame further than that from the start.</param>
+    /// <param name="limits">Limits; <see cref="AudioLimits.Default"/> when null. ID3v2 tags of any size are
+    /// skipped without being read into memory; a first frame further than <see cref="AudioLimits.MaxMetadataBytes"/> past them is
+    /// not looked for.</param>
     /// <param name="leaveOpen">Keep the stream open when the decoder is disposed.</param>
     /// <param name="cancellationToken">Observed while indexing.</param>
     /// <exception cref="UnsupportedAudioFormatException">The stream is Layer I or II audio.</exception>
     /// <exception cref="AudioFormatException">No MPEG audio frame was found.</exception>
-    /// <exception cref="AudioLimitExceededException">A tag or the channel count or sample rate exceeds <paramref name="limits"/>.</exception>
+    /// <exception cref="AudioLimitExceededException">The channel count or sample rate exceeds <paramref name="limits"/>.</exception>
     public static Mp3Decoder Open(Stream stream, AudioLimits? limits = null, bool leaveOpen = false, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(stream);
@@ -174,8 +182,7 @@ public sealed class Mp3Decoder : IAudioDecoder
             cancellationToken.ThrowIfCancellationRequested();
             int have = reader.Ensure(10);
             if (!IsId3v2Header(reader.Peek(have), out long size)) break;
-            limits.CheckMetadataBytes(size);
-            reader.Skip(size);
+            reader.Skip(size); // never read into memory, so MaxMetadataBytes does not apply
         }
 
         // A header right after the tags that names Layer I or II is refused by name, not mistaken for junk.
@@ -188,11 +195,12 @@ public sealed class Mp3Decoder : IAudioDecoder
         limits.CheckSampleRate(first.SampleRate);
         reader.Lock(first);
 
+        limits.CheckPacketBytes(length);
         var tag = MpegTag.Parse(first, reader.Peek(length));
         if (tag.IsInfoFrame) reader.Advance(length);
         long audioStart = reader.Position;
         // For fixed-rate streams the frame count can be checked against the stream size; the tag is only a claim.
-        var dec = new Mp3Decoder(stream, leaveOpen, reader, first, audioStart, tag, limits, cancellationToken);
+        var dec = new Mp3Decoder(stream, leaveOpen, reader, first, audioStart, tag.IsInfoFrame ? length : 0, tag, limits, cancellationToken);
         return dec;
     }
 
@@ -216,10 +224,18 @@ public sealed class Mp3Decoder : IAudioDecoder
         int done = 0;
         while (done < wanted)
         {
-            if (_length >= 0 && _pos >= _length) break;
+            if (_length >= 0 && _pos >= _length)
+            {
+                if (done == 0 && _changesAtEnd) throw StreamChange();
+                break;
+            }
             if (_pcmPos >= _pcmLen)
             {
-                if (!DecodeNextFrame()) break;
+                if (!DecodeNextFrame())
+                {
+                    if (done == 0 && _reader.StreamChanged) throw StreamChange();
+                    break;
+                }
                 continue;
             }
             int avail = (_pcmLen - _pcmPos) / ch;
@@ -244,11 +260,21 @@ public sealed class Mp3Decoder : IAudioDecoder
     public int ReadInteger(Span<int> destination) =>
         throw new NotSupportedException("MP3 is a lossy format; use Read for float samples.");
 
+    private static UnsupportedAudioFormatException StreamChange() =>
+        new("The file goes on with audio of another sampling rate or MPEG version, which one decoder cannot play.");
+
     private bool DecodeNextFrame()
     {
         if (!_reader.Next(out var h, out int length, long.MaxValue)) return false;
+        _limits.CheckPacketBytes(length);
         var frame = _reader.Peek(length);
-        if (h.Channels == _channels) _layer3.DecodeFrame(h, frame, _pcm);
+        if (length == 0)
+        {
+            // A lost frame: silence in its place, and nothing carried over from before it.
+            _layer3.Reset();
+            _pcm.AsSpan().Clear();
+        }
+        else if (h.Channels == _channels) _layer3.DecodeFrame(h, frame, _pcm);
         else
         {
             // The channel mode changed mid-stream (a rare mono/stereo switch). The output format is fixed, so
@@ -257,7 +283,7 @@ public sealed class Mp3Decoder : IAudioDecoder
             if (_channels == 2) for (int i = 0; i < _spf; i++) _pcm[2 * i] = _pcm[2 * i + 1] = _native[i];
             else for (int i = 0; i < _spf; i++) _pcm[i] = (_native[2 * i] + _native[2 * i + 1]) * 0.5f;
         }
-        _reader.Advance(length);
+        if (length > 0) _reader.Advance(length);
         _pcmPos = 0;
         _pcmLen = _spf * _channels;
         return true;
@@ -279,12 +305,12 @@ public sealed class Mp3Decoder : IAudioDecoder
             startFrame = startFrame / _stride * _stride;
             long slot = Math.Min(startFrame / _stride, _indexCount - 1);
             startFrame = slot * _stride;
-            _reader.SeekTo(_index[slot]);
+            _reader.SeekTo(_index[slot].Offset, _index[slot].Lost);
         }
         else
         {
             startFrame = 0;
-            _reader.SeekTo(_audioStart);
+            _reader.SeekTo(_audioStart, previousLength: _leadLength);
         }
         _layer3.Reset();
         _pcmPos = _pcmLen = 0;
@@ -301,9 +327,8 @@ public sealed class Mp3Decoder : IAudioDecoder
     /// <summary>Walks the frame headers once, remembering the offset of every <c>_stride</c>-th frame.</summary>
     private void BuildIndex(CancellationToken cancellationToken = default)
     {
-        long resume = _reader.Position;
-        _reader.SeekTo(_audioStart);
-        _index = new long[1024];
+        _reader.SeekTo(_audioStart, previousLength: _leadLength);
+        _index = new (long, int)[1024];
         _indexCount = 0;
         _stride = ScanStride0;
         long count = 0;
@@ -320,18 +345,17 @@ public sealed class Mp3Decoder : IAudioDecoder
                         for (int i = 0; i < _indexCount / 2; i++) _index[i] = _index[2 * i];
                         _indexCount /= 2;
                         _stride *= 2;
-                        if (count % _stride != 0) { _reader.Advance(length); count++; continue; }
+                        if (count % _stride != 0) { if (length > 0) _reader.Advance(length); count++; continue; }
                     }
                     else Array.Resize(ref _index, Math.Min(_index.Length * 2, _limits.MaxContainerElements));
                 }
-                _index[_indexCount++] = _reader.Position;
+                _index[_indexCount++] = (_reader.Position, length > 0 ? 0 : _reader.PendingLost + 1);
             }
-            _reader.Advance(length);
+            if (length > 0) _reader.Advance(length);
             count++;
         }
         _frameCount = count;
         _indexed = true;
-        _reader.SeekTo(resume);
     }
 
     /// <inheritdoc />

@@ -1,3 +1,5 @@
+using System.Buffers.Binary;
+using OneAudio.Mp3;
 using OneAudio.Mp4;
 
 namespace OneAudio.Aac;
@@ -8,13 +10,16 @@ namespace OneAudio.Aac;
 /// AudioSpecificConfig from the header fields so the codec sees the same inputs as for AAC in MP4.
 /// </summary>
 /// <remarks>
-/// <para>A leading ID3v2 tag is skipped. The first frame fixes the profile, sampling rate and channel configuration; a later frame
-/// that changes any of them ends the stream (as a format change ends a chained Ogg stream). Frames with more than one raw data
-/// block (<c>number_of_raw_data_blocks_in_frame</c> above 0) and channel configuration 0 (a layout carried in the stream itself)
-/// are rejected with <see cref="UnsupportedAudioFormatException"/>.</para>
-/// <para>Bytes that are not an ADTS header end the stream when at most 8192 bytes remain (a trailing tag or a cut-off frame) and
-/// are an <see cref="AudioFormatException"/> otherwise. On a seekable stream the file is scanned once at open, jumping from header to
-/// header, which gives <see cref="LengthFrames"/> and a sparse index for seeking; a forward-only stream reports -1 and cannot seek.</para>
+/// <para>ID3v2, ID3v1 and APE tags are passed over wherever they stand between frames. The first frame fixes the profile, sampling
+/// rate and channel configuration; a later frame that changes any of them ends the stream (as a format change ends a chained
+/// Ogg stream). A frame with several raw data blocks gives one packet per block. Channel configuration 0 (a layout carried in the
+/// stream itself) is rejected with <see cref="UnsupportedAudioFormatException"/>.</para>
+/// <para>Bytes that are neither a frame nor a tag are damage: reading goes on at the next frame, and each frame that was probably
+/// lost is delivered as an empty packet, so that what follows keeps its place. <see cref="AacDecoder"/> reports damage as an
+/// <see cref="AudioFormatException"/> unless <see cref="AacDecoder.ConcealErrors"/> is set. Up to 8192 such bytes at the end of the
+/// stream (a cut-off frame or an unknown tag) are ignored. On a seekable stream the file is scanned once at open, jumping from
+/// header to header, which gives <see cref="LengthFrames"/> and a sparse index for seeking; a forward-only stream reports -1 and
+/// cannot seek.</para>
 /// <para>Frames are 1024 samples at <see cref="SampleRate"/> (the core rate: implicit SBR is not visible to the container).
 /// <see cref="PacketView.Timestamp"/> counts those samples.</para>
 /// </remarks>
@@ -29,16 +34,28 @@ public sealed class AdtsPacketSource : IPacketSource
     private bool _leaveOpen;
     private bool _disposed;
     private readonly bool _seekable;
-    private readonly long _length;
     private readonly long _firstFrame;
-    private readonly List<long> _index = [];
+    private readonly List<(long Offset, long Unit, long Lost)> _index = [];
     private readonly byte[] _config = new byte[2];
-    private readonly int _profileRateChannels;
-    private readonly byte[] _buffer = new byte[8192]; // aac_frame_length has 13 bits
-    private bool _ended;
+    private readonly int _key;
+    private readonly byte[] _buffer = new byte[32 * 1024]; // holds a frame (aac_frame_length has 13 bits) and the header after it
+    private int _start, _end;
+    private long _bufferOffset;
+    private bool _eof;
+
     private long _frames = -1;
-    private long _next;
-    private long _pos;
+    private long _next;                 // number of the next access unit
+    private bool _ended;
+    private long _lost;                 // empty packets to deliver before the current frame
+    private AdtsHeader _frame;          // the current frame, which starts at _start while blocks of it remain
+    private int _block, _blocks;        // next block of the current frame, and how many it has
+    private int _blockAt;               // where that block starts, from the start of the frame
+    private int _previousLength;
+    private bool _damaged;              // damage was passed since the last packet
+    private AacFrameProbe? _probe;
+
+    /// <summary>Whether damage came right before what <see cref="TryReadPacket"/> last returned (a packet or the end).</summary>
+    internal bool LastReadFollowedDamage { get; private set; }
 
     private AdtsPacketSource(Stream stream, AudioLimits limits, bool leaveOpen, CancellationToken ct)
     {
@@ -46,13 +63,13 @@ public sealed class AdtsPacketSource : IPacketSource
         _limits = limits;
         _leaveOpen = leaveOpen;
         _seekable = stream.CanSeek;
-        _length = _seekable ? stream.Length : -1;
-        _pos = _seekable ? stream.Position : 0;
+        _bufferOffset = _seekable ? stream.Position : 0;
 
-        SkipId3();
-        _firstFrame = _pos;
-        var first = ReadHeader(allowEndAsMissing: false);
-        if (first.Blocks != 0) throw new UnsupportedAudioFormatException("ADTS frames with several raw data blocks are not supported.");
+        while (TrySkipTag()) ct.ThrowIfCancellationRequested();
+        _firstFrame = Position;
+        if (Ensure(7) < 7) throw new AudioFormatException("The stream is too short to hold an ADTS header.");
+        if (!AdtsHeader.TryParse(_buffer.AsSpan(_start, 7), out var first))
+            throw new AudioFormatException("Expected an ADTS frame header and found something else.");
         if (first.ChannelConfig == 0) throw new UnsupportedAudioFormatException("ADTS streams that carry their channel layout in-band (channel configuration 0) are not supported.");
         SampleRate = first.SampleRate;
         Channels = first.ChannelConfig == 7 ? 8 : first.ChannelConfig;
@@ -64,22 +81,14 @@ public sealed class AdtsPacketSource : IPacketSource
         _config[0] = (byte)(bits >> 8);
         _config[1] = (byte)bits;
         AudioObjectType = aot;
-        _profileRateChannels = first.Key;
+        _key = first.Key;
 
         if (_seekable)
         {
             Scan(ct);
-            Rewind();
-        }
-        else
-        {
-            // The header was consumed; the payload is read as part of the first packet.
-            _pos = _firstFrame + 7;
-            _pendingHeader = first;
+            Restart(_firstFrame);
         }
     }
-
-    private AdtsHeader? _pendingHeader;
 
     /// <summary>
     /// Opens a raw ADTS stream.
@@ -140,49 +149,62 @@ public sealed class AdtsPacketSource : IPacketSource
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         packet = default;
-        if (_ended) return false;
-        var h = _pendingHeader ?? ReadHeader(allowEndAsMissing: true);
-        _pendingHeader = null;
-        if (!h.Valid || h.Key != _profileRateChannels || h.Blocks != 0)
+        LastReadFollowedDamage = false;
+        while (_lost == 0 && _block >= _blocks)
         {
-            _ended = true;
-            return false;
+            if (_ended || !LoadFrame())
+            {
+                _ended = true;
+                LastReadFollowedDamage = _damaged;
+                _damaged = false;
+                return false;
+            }
         }
-        int rest = h.FrameLength - 7;
-        int got = ReadBytes(_buffer.AsSpan(0, rest));
-        _pos += got;
-        if (got < rest)
-        {
-            _ended = true; // cut-off last frame
-            return false;
-        }
-        int skip = h.Crc ? 2 : 0;
+        ReadOnlySpan<byte> data = default;
+        if (_lost > 0) _lost--;
+        else data = NextBlock();
+        LastReadFollowedDamage = _damaged;
+        _damaged = false;
+        _limits.CheckPacketBytes(data.Length);
         long index = _next++;
-        packet = new PacketView(_buffer.AsSpan(skip, rest - skip), (index + 1) * FrameSamples, false, index * FrameSamples, FrameSamples);
+        packet = new PacketView(data, (index + 1) * FrameSamples, false, index * FrameSamples, FrameSamples);
         return true;
     }
 
-    /// <summary>Positions on the frame containing <paramref name="frame"/> (1024 samples per frame).</summary>
-    /// <param name="frame">Target frame, 0 or more; at or past the end positions at the end.</param>
-    /// <param name="startFrame">The first sample of the frame that will be returned.</param>
-    /// <exception cref="NotSupportedException">The stream is not seekable.</exception>
-    /// <exception cref="ArgumentOutOfRangeException"><paramref name="frame"/> is negative.</exception>
+    /// <inheritdoc />
     public void SeekToFrame(long frame, out long startFrame)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (!_seekable) throw new NotSupportedException("The stream is not seekable.");
         ArgumentOutOfRangeException.ThrowIfNegative(frame);
         long target = Math.Min(frame / FrameSamples, _frames);
-        long block = Math.Min(target / IndexStride, _index.Count - 1);
-        _ended = false;
-        _stream.Position = _index[(int)block];
-        _pos = _index[(int)block];
-        _pendingHeader = null;
-        for (long i = block * IndexStride; i < target; i++)
+        int low = 0, high = _index.Count - 1;
+        while (low < high)
         {
-            var h = ReadHeader(allowEndAsMissing: true);
-            SkipPayload(h);
+            int middle = (low + high + 1) / 2;
+            if (_index[middle].Unit <= target) low = middle;
+            else high = middle - 1;
         }
+        var entry = _index[low];
+        Restart(entry.Offset);
+        LoadFrame();
+        _lost = entry.Lost;
+        for (long left = target - entry.Unit; left > 0;)
+        {
+            if (_lost > 0)
+            {
+                long n = Math.Min(left, _lost);
+                _lost -= n;
+                left -= n;
+            }
+            else if (_block < _blocks)
+            {
+                NextBlock();
+                left--;
+            }
+            else if (!LoadFrame()) break;
+        }
+        _damaged = false;
         _next = target;
         startFrame = target * FrameSamples;
     }
@@ -203,123 +225,183 @@ public sealed class AdtsPacketSource : IPacketSource
 
     // --- framing --------------------------------------------------------------------------------------------------
 
-    private void Rewind()
+    private long Position => _bufferOffset + _start;
+
+    private void Restart(long offset)
     {
-        _stream.Position = _firstFrame;
-        _pos = _firstFrame;
-        _next = 0;
-        _pendingHeader = null;
-        _ended = false;
+        _stream.Position = offset;
+        _bufferOffset = offset;
+        _start = _end = 0;
+        _eof = _ended = _damaged = false;
+        _next = _lost = 0;
+        _block = _blocks = _previousLength = 0;
+        _frame = default;
     }
 
     private void Scan(CancellationToken ct)
     {
-        long frames = 0;
-        _pos = _firstFrame;
-        _stream.Position = _firstFrame;
+        Restart(_firstFrame);
+        long units = 0, frames = 0;
         while (true)
         {
             if ((frames & 0xFFF) == 0) ct.ThrowIfCancellationRequested();
-            long at = _pos;
-            var h = ReadHeader(allowEndAsMissing: true);
-            if (!h.Valid || h.Key != _profileRateChannels || h.Blocks != 0) break;
-            if (_length - (at + h.FrameLength) < 0) break; // cut-off last frame
-            if (frames % IndexStride == 0) _index.Add(at);
-            _limits.CheckSamples(++frames);
-            SkipPayload(h);
+            if (!LoadFrame()) break;
+            if (frames++ % IndexStride == 0) _index.Add((Position, units, _lost));
+            units += _lost + _blocks;
+            _limits.CheckSamples(units);
+            _lost = 0;
+            _block = _blocks;
         }
-        _frames = frames;
-        if (frames == 0) throw new AudioFormatException("The stream holds no complete ADTS frame.");
+        _frames = units;
+        if (units == 0) throw new AudioFormatException("The stream holds no complete ADTS frame.");
     }
 
-    private void SkipPayload(AdtsHeader h)
+    private int Ensure(int n)
     {
-        if (!h.Valid) return;
-        _pos += h.FrameLength - 7;
-        _stream.Position = _pos;
-    }
-
-    private void SkipId3()
-    {
-        Span<byte> b = stackalloc byte[10];
-        int n = _stream.ReadAtLeast(b, 10, throwOnEndOfStream: false);
-        if (n == 10 && b[0] == 'I' && b[1] == 'D' && b[2] == '3' && b[3] != 0xFF && b[4] != 0xFF
-            && ((b[6] | b[7] | b[8] | b[9]) & 0x80) == 0)
+        if (_end - _start >= n || _eof) return _end - _start;
+        if (_start > 0)
         {
-            long size = (b[6] << 21) | (b[7] << 14) | (b[8] << 7) | b[9];
-            if ((b[5] & 0x10) != 0) size += 10; // footer
-            _pos += 10 + size;
-            if (_seekable) _stream.Position = _pos;
-            else
-            {
-                Span<byte> scratch = stackalloc byte[512];
-                for (long left = size; left > 0;)
-                {
-                    int got = _stream.Read(scratch[..(int)Math.Min(left, scratch.Length)]);
-                    if (got <= 0) throw new AudioFormatException("The file ends inside its ID3v2 tag.");
-                    left -= got;
-                }
-            }
+            Buffer.BlockCopy(_buffer, _start, _buffer, 0, _end - _start);
+            _bufferOffset += _start;
+            _end -= _start;
+            _start = 0;
+        }
+        while (_end < n && !_eof)
+        {
+            int got = _stream.Read(_buffer, _end, _buffer.Length - _end);
+            if (got <= 0) _eof = true;
+            else _end += got;
+        }
+        return _end - _start;
+    }
+
+    private void Skip(long count)
+    {
+        int buffered = _end - _start;
+        if (count <= buffered)
+        {
+            _start += (int)count;
             return;
         }
-        // No tag: the bytes read belong to the first frame.
-        if (_seekable) _stream.Position = _pos;
-        else _replay = b[..n].ToArray();
+        count -= buffered;
+        _bufferOffset += _end;
+        _start = _end = 0;
+        if (_seekable)
+        {
+            _bufferOffset += Math.Min(count, Math.Max(0, _stream.Length - _bufferOffset)); // a tag may claim more than the file holds
+            _stream.Position = _bufferOffset;
+            return;
+        }
+        while (count > 0 && !_eof)
+        {
+            int got = _stream.Read(_buffer, 0, (int)Math.Min(count, _buffer.Length));
+            if (got <= 0) _eof = true;
+            else
+            {
+                count -= got;
+                _bufferOffset += got;
+            }
+        }
     }
 
-    private byte[]? _replay;
-    private int _replayPos;
-
-    // Reads from the bytes taken for tag detection first, then from the stream.
-    private int ReadBytes(Span<byte> destination)
+    // ID3v2, ID3v1 and APE tags are no part of the audio.
+    private bool TrySkipTag()
     {
-        int total = 0;
-        if (_replay is { } replay)
+        int have = Ensure(32);
+        var b = _buffer.AsSpan(_start, have);
+        if (Mp3Decoder.IsId3v2Header(b, out long size)) Skip(size);
+        else if (have >= 32 && b.StartsWith("APETAGEX"u8))
         {
-            int n = Math.Min(destination.Length, replay.Length - _replayPos);
-            replay.AsSpan(_replayPos, n).CopyTo(destination);
-            _replayPos += n;
-            total = n;
-            if (_replayPos >= replay.Length) _replay = null;
+            // The size field counts the items and the footer, so it is what follows a header.
+            bool isHeader = (BinaryPrimitives.ReadUInt32LittleEndian(b[20..]) & 0x2000_0000) != 0;
+            Skip(32 + (isHeader ? BinaryPrimitives.ReadUInt32LittleEndian(b[12..]) : 0L));
         }
-        if (total < destination.Length)
-            total += _stream.ReadAtLeast(destination[total..], destination.Length - total, throwOnEndOfStream: false);
-        return total;
+        else if (b.StartsWith("TAG+"u8)) Skip(227);
+        else if (b.StartsWith("TAG"u8)) Skip(128);
+        else return false;
+        return true;
     }
 
-    /// <summary>
-    /// Reads the next header at the current position. Returns an invalid header (Valid false) at the end of the stream; throws when
-    /// bytes that are not a header are followed by more than <see cref="TailBytes"/> bytes (so they are not just a trailer).
-    /// </summary>
-    private AdtsHeader ReadHeader(bool allowEndAsMissing)
+    // Whether the frame announced at the read position is followed by one like it, a tag or the end of the data.
+    private bool Confirmed(AdtsHeader h)
     {
-        Span<byte> b = stackalloc byte[7];
-        int n = ReadBytes(b);
-        _pos += n;
-        if (n == 0 && allowEndAsMissing) return default;
-        if (n < 7)
-        {
-            if (allowEndAsMissing) return default;
-            throw new AudioFormatException("The stream is too short to hold an ADTS header.");
-        }
-        if (AdtsHeader.TryParse(b, out var h)) return h;
-        if (allowEndAsMissing && IsTail()) return default;
-        throw new AudioFormatException("Expected an ADTS frame header and found something else.");
+        int have = Ensure(h.FrameLength + 8);
+        if (have < h.FrameLength) return false;
+        if (have < h.FrameLength + 7) return true;
+        var next = _buffer.AsSpan(_start + h.FrameLength, have - h.FrameLength);
+        return (AdtsHeader.TryParse(next, out var n) && n.Key == h.Key)
+            || next.StartsWith("ID3"u8) || next.StartsWith("TAG"u8) || next.StartsWith("APETAGEX"u8);
     }
 
-    // True when no more than TailBytes bytes follow the current position.
-    private bool IsTail()
+    // Finds the next frame and leaves the read position at its start. False at the end of the stream.
+    private bool LoadFrame()
     {
-        if (_seekable) return _length - _pos <= TailBytes;
-        Span<byte> scratch = stackalloc byte[512];
-        int total = 0;
-        while (total <= TailBytes)
+        if (_blocks > 0)
         {
-            int got = _stream.Read(scratch);
-            if (got <= 0) return true;
-            total += got;
+            Skip(_frame.FrameLength);
+            _blocks = _block = 0;
         }
+        long skipped = 0;
+        while (true)
+        {
+            int have = Ensure(7);
+            if (have < 7) break;
+            if (AdtsHeader.TryParse(_buffer.AsSpan(_start, 7), out var h))
+            {
+                if (h.Key == _key)
+                {
+                    // In step with the frame before, a header is believed; found by searching, it has to be confirmed.
+                    if (skipped == 0 || Confirmed(h))
+                    {
+                        if (Ensure(h.FrameLength) < h.FrameLength) return false; // cut-off last frame
+                        Accept(h, skipped);
+                        return true;
+                    }
+                }
+                else if (skipped == 0) return false; // another format follows
+            }
+            if (skipped == 0 && TrySkipTag()) continue;
+            Skip(1);
+            skipped++;
+        }
+        if (skipped + (_end - _start) > TailBytes) _damaged = true;
         return false;
+    }
+
+    private void Accept(AdtsHeader h, long skipped)
+    {
+        _frame = h;
+        _block = 0;
+        _blocks = h.Blocks + 1;
+        // adts_error_check: a CRC, preceded in a frame of several blocks by their positions.
+        _blockAt = 7 + (h.Crc ? 2 * _blocks : 0);
+        if (skipped > 0 && _previousLength > 0)
+        {
+            _damaged = true;
+            int typical = (_previousLength + h.FrameLength) / 2;
+            _lost = (skipped + typical / 2) / typical * _blocks;
+        }
+        _previousLength = h.FrameLength;
+    }
+
+    private ReadOnlySpan<byte> NextBlock()
+    {
+        var frame = _buffer.AsSpan(_start, _frame.FrameLength);
+        // With CRCs, each block of several is followed by its own.
+        int crc = _frame.Crc && _blocks > 1 ? 2 : 0;
+        int at = Math.Min(_blockAt, frame.Length);
+        var rest = frame[at..];
+        bool last = ++_block == _blocks;
+        if (last) return rest[..Math.Max(0, rest.Length - crc)];
+        _probe ??= new AacFrameProbe(_config);
+        if (_probe.Probe(rest, out int length) != AacProbeResult.Frame)
+        {
+            // Where the other blocks start cannot be known: this one takes the rest, and they are empty.
+            _blockAt = frame.Length;
+            return rest;
+        }
+        _blockAt = at + length + crc;
+        return rest[..length];
     }
 
     internal readonly struct AdtsHeader

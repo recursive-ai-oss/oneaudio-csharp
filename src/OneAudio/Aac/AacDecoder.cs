@@ -26,7 +26,7 @@ namespace OneAudio.Aac;
 /// <see cref="SbrActive"/> and <see cref="PsActive"/> report what the decoder runs, and <see cref="Format"/> is final from
 /// the moment the decoder is created. For a stream whose config leaves SBR or parametric stereo open (it announces
 /// nothing, or SBR on a mono core without parametric stereo) the decoder reads up to 256 access units at open to see whether
-/// SBR and parametric stereo data are present, unless it is created with <c>probeAtOpen</c> false (or through an
+/// SBR and parametric stereo data are present (not when the config says there is no SBR: <c>sbrPresentFlag</c> 0), unless it is created with <c>probeAtOpen</c> false (or through an
 /// <see cref="AacCodec"/> whose <see cref="AacCodec.ProbeAtOpen"/> is false), which trusts the config. Parametric stereo is
 /// decoded in the baseline profile: the inter-channel and overall phase parameters (IPD/OPD) are parsed and ignored, so a
 /// stream that uses them still decodes, to the output of a baseline decoder. The SBR CRC, when present, is skipped, not
@@ -67,6 +67,9 @@ public sealed class AacDecoder : IAudioDecoder
     private const int CoreFrame = AacFrameDecoder.FrameSize;
     private const int ProbeUnits = 256;
     private const int SbrPreroll = 3;   // extra frames decoded after a seek to settle the SBR filter banks and envelopes
+    // Parametric stereo sends its settings only now and then (every 21 access units in streams seen), nothing of it can be
+    // applied before they arrive, and parameters coded as differences in time need a further interval to come right.
+    private const int PsPreroll = 44;
 
     private readonly IPacketSource _src;
     private readonly AacFrameDecoder _core;
@@ -81,6 +84,7 @@ public sealed class AacDecoder : IAudioDecoder
     private readonly long _length;       // output frames, or -1
     private int _bufPos;
     private int _bufCount;
+    private readonly AudioLimits _limits;
     private long _skip;                  // decoded frames still to drop
     private long _pos;
     private long _dropped;               // frames removed so far by PacketView.DiscardEndFrames; the length cap counts them as played
@@ -92,6 +96,7 @@ public sealed class AacDecoder : IAudioDecoder
     // packets read while probing for SBR, replayed before the source is read again
     private byte[][]? _replay;
     private int[]? _replayDiscard;
+    private bool[]? _replayDamage;       // damage in the framing came before the packet
     private int _replayCount, _replayPos;
 
     /// <summary>Opens a decoder over the packets of an AAC track. The decoder takes ownership of <paramref name="packets"/>.</summary>
@@ -120,6 +125,7 @@ public sealed class AacDecoder : IAudioDecoder
     {
         ArgumentNullException.ThrowIfNull(packets);
         limits ??= AudioLimits.Default;
+        _limits = limits;
         _src = packets;
         try
         {
@@ -137,7 +143,7 @@ public sealed class AacDecoder : IAudioDecoder
             if (sbr && coreChannels == 2 && _config.IsDualMonoLayout) throw new UnsupportedAudioFormatException(AacFrameDecoder.DualMonoMessage);
             bool ps = _config.PsSignalled && coreChannels == 1;
             bool downsampled = sbr && _config.ExtensionSampleRate == _config.SampleRate;
-            if (probeAtOpen && !ps && (!sbr || coreChannels == 1)) Probe(coreChannels, ref sbr, ref ps, ref downsampled);
+            if (probeAtOpen && !ps && !_config.SbrDeclaredAbsent && (!sbr || coreChannels == 1)) Probe(coreChannels, ref sbr, ref ps, ref downsampled);
             int rate = sbr && !downsampled ? 2 * _config.SampleRate : _config.SampleRate;
             PsActive = ps;
             _channels = ps ? 2 : coreChannels;
@@ -180,12 +186,15 @@ public sealed class AacDecoder : IAudioDecoder
     {
         _replay = new byte[ProbeUnits][];
         _replayDiscard = new int[ProbeUnits];
+        _replayDamage = new bool[ProbeUnits];
         var mono = new AacFrameDecoder(_config, 1);
         var stereo = new AacFrameDecoder(_config, 2);
         while (_replayCount < ProbeUnits && _src.TryReadPacket(out var packet))
         {
+            _limits.CheckPacketBytes(packet.Data.Length);
             _replay[_replayCount] = packet.Data.ToArray();
             _replayDiscard[_replayCount] = packet.DiscardEndFrames;
+            _replayDamage[_replayCount] = FollowedDamage;
             _replayCount++;
             if (packet.Data.Length == 0) continue;
             if (mono.Probe(packet.Data, out _) == AacProbeResult.Frame) return 1;
@@ -199,13 +208,16 @@ public sealed class AacDecoder : IAudioDecoder
     {
         _replay = new byte[ProbeUnits][];
         _replayDiscard = new int[ProbeUnits];
+        _replayDamage = new bool[ProbeUnits];
         var parser = new AacFrameDecoder(_config);
         var scan = new SbrDecoder(_config.SampleRate, coreChannels, false, coreChannels == 1);
         bool found = false;
         while (_replayCount < ProbeUnits && _src.TryReadPacket(out var packet))
         {
+            _limits.CheckPacketBytes(packet.Data.Length);
             _replay[_replayCount] = packet.Data.ToArray();
             _replayDiscard[_replayCount] = packet.DiscardEndFrames;
+            _replayDamage[_replayCount] = FollowedDamage;
             _replayCount++;
             if (packet.Data.Length == 0) continue;
             if (parser.Probe(packet.Data, out _) != AacProbeResult.Frame || !parser.SbrPresent) continue;
@@ -302,12 +314,15 @@ public sealed class AacDecoder : IAudioDecoder
         return got;
     }
 
-    private bool NextPacket(out ReadOnlySpan<byte> data, out int discardEnd)
+    private bool FollowedDamage => _src is AdtsPacketSource { LastReadFollowedDamage: true };
+
+    private bool NextPacket(out ReadOnlySpan<byte> data, out int discardEnd, out bool damaged)
     {
         if (_replay is not null && _replayPos < _replayCount)
         {
             data = _replay[_replayPos];
             discardEnd = _replayDiscard![_replayPos];
+            damaged = _replayDamage![_replayPos];
             _replayPos++;
             return true;
         }
@@ -315,16 +330,21 @@ public sealed class AacDecoder : IAudioDecoder
         {
             data = default;
             discardEnd = 0;
+            damaged = FollowedDamage;
             return false;
         }
+        _limits.CheckPacketBytes(packet.Data.Length);
         data = packet.Data;
         discardEnd = packet.DiscardEndFrames;
+        damaged = FollowedDamage;
         return true;
     }
 
     private bool Fill()
     {
-        if (!NextPacket(out var data, out int discardEnd)) return false;
+        bool more = NextPacket(out var data, out int discardEnd, out bool damaged);
+        if (damaged && !ConcealErrors) throw new AudioFormatException("The stream is damaged between frames.");
+        if (!more) return false;
         long index = _frameIndex++;
         bool decoded = false;
         if (data.Length == 0)
@@ -380,7 +400,7 @@ public sealed class AacDecoder : IAudioDecoder
             return;
         }
 
-        long lead = (_sbr is null ? 1 : 1 + SbrPreroll) * (long)_frame;
+        long lead = (_sbr is null ? 1 : 1 + (PsActive ? PsPreroll : SbrPreroll)) * (long)_frame;
         long lowest = -(long)_src.PrimingFrames;
         long rate = _src.SampleRate > 0 ? _src.SampleRate : Format.SampleRate;
         long grid = Math.Max(1, ToContainer(_frame));
@@ -403,7 +423,7 @@ public sealed class AacDecoder : IAudioDecoder
             // The source cannot say where it is: start from its first packet and count packets up to the target.
             _src.SeekToFrame(lowest, out _);
             start = -(long)_prime;
-            while (frame - start >= lead + _frame && NextPacket(out _, out _)) start += _frame;
+            while (frame - start >= lead + _frame && NextPacket(out _, out _, out _)) start += _frame;
         }
         _core.Reset();
         _sbr?.Reset(start <= -(long)_prime);
