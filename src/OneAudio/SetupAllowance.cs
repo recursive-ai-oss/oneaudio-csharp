@@ -7,7 +7,7 @@ namespace OneAudio;
 /// </summary>
 internal sealed class SetupAllowance(AudioLimits limits)
 {
-    internal const int PerByte = 512;
+    internal const int PerByte = 256;
 
     private long _granted = 2L * limits.MaxSetupBytes;
     private long _spent;
