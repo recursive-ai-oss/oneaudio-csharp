@@ -65,7 +65,7 @@ internal sealed class VorbisCodebook
     /// Reads a codebook from the setup header. Sizes are validated against <paramref name="limits"/> before anything
     /// is allocated, and <paramref name="budget"/> (bytes of setup still allowed) is reduced by what this book keeps.
     /// </summary>
-    public static VorbisCodebook Parse(ref VorbisBitReader r, AudioLimits limits, ref long budget)
+    public static VorbisCodebook Parse(ref VorbisBitReader r, AudioLimits limits, ref long budget, SetupAllowance? allowance = null)
     {
         if (r.Read(24) != 0x564342) throw new AudioFormatException("Vorbis codebook sync pattern missing.");
         int dims = (int)r.Read(16);
@@ -73,7 +73,8 @@ internal sealed class VorbisCodebook
         if (dims == 0) throw new AudioFormatException("Vorbis codebook has zero dimensions.");
         if (entries == 0) throw new AudioFormatException("Vorbis codebook has no entries.");
         // Entry lengths, codewords and the decode table together cost about 12 bytes per entry.
-        Charge(limits, ref budget, 12L * entries);
+        Charge(limits, ref budget, 12L * entries, allowance);
+        allowance?.Spend(256); // the book itself
 
         var lengths = new byte[entries];
         int used = 0;
@@ -108,6 +109,7 @@ internal sealed class VorbisCodebook
 
         var book = new VorbisCodebook { Dimensions = dims, Entries = entries };
         book.BuildHuffman(lengths, used);
+        allowance?.Spend(4L * book._table.Length);
 
         int lookup = (int)r.Read(4);
         book.LookupType = lookup;
@@ -119,7 +121,7 @@ internal sealed class VorbisCodebook
             int valueBits = (int)r.Read(4) + 1;
             bool sequence = r.ReadBit();
             long lookupValues = lookup == 1 ? Lookup1Values(entries, dims) : (long)entries * dims;
-            Charge(limits, ref budget, 4L * lookupValues + 4L * entries * dims);
+            Charge(limits, ref budget, 4L * lookupValues + 4L * entries * dims, allowance);
             if (lookupValues > r.BitsRemaining / valueBits) throw new AudioFormatException("Vorbis codebook truncated.");
             var mult = new uint[lookupValues];
             for (long i = 0; i < lookupValues; i++) mult[i] = r.Read(valueBits);
@@ -145,8 +147,9 @@ internal sealed class VorbisCodebook
         return book;
     }
 
-    private static void Charge(AudioLimits limits, ref long budget, long bytes)
+    private static void Charge(AudioLimits limits, ref long budget, long bytes, SetupAllowance? allowance)
     {
+        allowance?.Spend(bytes);
         limits.CheckSetupBytes(limits.MaxSetupBytes - budget + bytes);
         budget -= bytes;
     }

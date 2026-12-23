@@ -24,6 +24,7 @@ internal sealed class FlacStreamInfo
     public static FlacStreamInfo Parse(ReadOnlySpan<byte> d, AudioLimits limits)
     {
         if (d.Length != Size) throw new AudioFormatException("FLAC STREAMINFO block must be 34 bytes.");
+        limits.CheckMetadataBytes(Size);
         int minBlock = (d[0] << 8) | d[1];
         int maxBlock = (d[2] << 8) | d[3];
         int minFrame = (d[4] << 16) | (d[5] << 8) | d[6];

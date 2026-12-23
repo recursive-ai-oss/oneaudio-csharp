@@ -26,7 +26,7 @@ public sealed record AudioLimits
     /// <summary>Most bytes of metadata (tags, comments, header chunks) read into memory for one item. Default 1 MiB.</summary>
     public int MaxMetadataBytes { get; init; } = 1 << 20;
 
-    /// <summary>Largest codec setup structure (for example codebook tables), in bytes after expansion. Default 8 MiB.</summary>
+    /// <summary>Largest codec setup structure (for example codebook tables), in bytes after expansion. Over all the links of a chained stream, setup is further held in proportion to the bytes read, starting from twice this. Default 8 MiB.</summary>
     public int MaxSetupBytes { get; init; } = 8 * 1024 * 1024;
 
     /// <summary>Most chunks, pages or similar container elements walked while looking for what is needed. Default 100,000.</summary>

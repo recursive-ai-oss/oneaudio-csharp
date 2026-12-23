@@ -69,6 +69,7 @@ public sealed class VorbisDecoder : IAudioDecoder
     private readonly IPacketSource _packets;
     private readonly OggPacketSource? _ogg;
     private readonly AudioLimits _limits;
+    private readonly SetupAllowance _allowance; // setup work of all links together
     private readonly bool _canSeek;
     private bool _disposed;
 
@@ -108,8 +109,9 @@ public sealed class VorbisDecoder : IAudioDecoder
     private VorbisSetup? _nextSetup;
     private bool _nextCommentsRead;
 
-    private VorbisDecoder(IPacketSource packets, AudioLimits limits, VorbisSetup setup)
+    private VorbisDecoder(IPacketSource packets, AudioLimits limits, VorbisSetup setup, SetupAllowance allowance)
     {
+        _allowance = allowance;
         _packets = packets;
         _ogg = packets as OggPacketSource;
         _limits = limits;
@@ -128,9 +130,11 @@ public sealed class VorbisDecoder : IAudioDecoder
         if (!packets.TryReadPacket(out var first) || !first.IsHeader)
             throw new AudioFormatException("The Vorbis stream does not start with a header packet.");
         var setup = VorbisSetup.ParseIdentification(first.Data, limits);
-        ReadRemainingHeaders(packets, setup, limits);
+        var allowance = new SetupAllowance(limits);
+        allowance.Read(first.Data.Length);
+        ReadRemainingHeaders(packets, setup, limits, allowance);
 
-        var dec = new VorbisDecoder(packets, limits, setup);
+        var dec = new VorbisDecoder(packets, limits, setup, allowance);
         dec._format = FormatOf(setup);
         dec._linkFormats[0] = dec._format;
         if (dec._ogg is { CanSeek: true } ogg)
@@ -144,7 +148,8 @@ public sealed class VorbisDecoder : IAudioDecoder
                 try
                 {
                     var other = VorbisSetup.ParseIdentification(p.Data, limits);
-                    ReadRemainingHeaders(packets, other, limits);
+                    allowance.Read(p.Data.Length);
+                    ReadRemainingHeaders(packets, other, limits, allowance);
                     dec._linkFormats[i] = FormatOf(other);
                     dec._linkOffset[i] = ScanOffset(ogg, other);
                 }
@@ -205,14 +210,14 @@ public sealed class VorbisDecoder : IAudioDecoder
         _skipFrames = Math.Max(0, -off);
     }
 
-    private static void ReadRemainingHeaders(IPacketSource packets, VorbisSetup setup, AudioLimits limits)
+    private static void ReadRemainingHeaders(IPacketSource packets, VorbisSetup setup, AudioLimits limits, SetupAllowance? allowance)
     {
         if (!packets.TryReadPacket(out var comment) || !comment.IsHeader)
             throw MissingHeader(false);
-        setup.ParseComments(comment.Data, limits);
+        setup.ParseComments(comment.Data, limits, allowance);
         if (!packets.TryReadPacket(out var setupPacket) || !setupPacket.IsHeader)
             throw MissingHeader(true);
-        setup.ParseSetup(setupPacket.Data, limits);
+        setup.ParseSetup(setupPacket.Data, limits, allowance);
     }
 
     private static AudioFormat FormatOf(VorbisSetup s) =>
@@ -354,6 +359,7 @@ public sealed class VorbisDecoder : IAudioDecoder
                 if (!BeginLinkFromHeaders(p)) { _ended = true; return false; }
                 continue;
             }
+            if (!_canSeek) _allowance.Read(p.Data.Length);
             if (_synth.Decode(p.Data) && Emit(p)) return true;
         }
     }
@@ -430,15 +436,15 @@ public sealed class VorbisDecoder : IAudioDecoder
             if (!p.IsHeader) throw MissingHeader(_nextCommentsRead);
             if (_nextCommentsRead)
             {
-                setup.ParseSetup(p.Data, _limits);
+                setup.ParseSetup(p.Data, _limits, _canSeek ? null : _allowance);
                 break;
             }
-            setup.ParseComments(p.Data, _limits);
+            setup.ParseComments(p.Data, _limits, _canSeek ? null : _allowance);
             _nextCommentsRead = true;
         }
         _nextSetup = null;
         _setup = setup;
-        _synth = new VorbisSynthesizer(setup);
+        _synth = _synth.For(setup);
         _channelMap = MapFor(setup.Channels);
         if (_ogg is not null) _activeLink = _ogg.CurrentLink;
         StartLinkAt(_activeLink);
@@ -538,9 +544,9 @@ public sealed class VorbisDecoder : IAudioDecoder
             ogg.SeekToLink(link);
             if (!ogg.TryReadPacket(out var first) || !first.IsHeader) throw new AudioFormatException("Vorbis headers missing in link.");
             var setup = VorbisSetup.ParseIdentification(first.Data, _limits);
-            ReadRemainingHeaders(_packets, setup, _limits);
+            ReadRemainingHeaders(_packets, setup, _limits, null); // admitted at open
             _setup = setup;
-            _synth = new VorbisSynthesizer(setup);
+            _synth = _synth.For(setup);
             _channelMap = MapFor(setup.Channels);
             _activeLink = link;
         }

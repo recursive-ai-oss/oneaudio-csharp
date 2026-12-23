@@ -81,6 +81,7 @@ public sealed class AacDecoder : IAudioDecoder
     private readonly long _length;       // output frames, or -1
     private int _bufPos;
     private int _bufCount;
+    private readonly AudioLimits _limits;
     private long _skip;                  // decoded frames still to drop
     private long _pos;
     private long _dropped;               // frames removed so far by PacketView.DiscardEndFrames; the length cap counts them as played
@@ -121,6 +122,7 @@ public sealed class AacDecoder : IAudioDecoder
     {
         ArgumentNullException.ThrowIfNull(packets);
         limits ??= AudioLimits.Default;
+        _limits = limits;
         _src = packets;
         try
         {
@@ -186,6 +188,7 @@ public sealed class AacDecoder : IAudioDecoder
         var stereo = new AacFrameDecoder(_config, 2);
         while (_replayCount < ProbeUnits && _src.TryReadPacket(out var packet))
         {
+            _limits.CheckPacketBytes(packet.Data.Length);
             _replay[_replayCount] = packet.Data.ToArray();
             _replayDiscard[_replayCount] = packet.DiscardEndFrames;
             _replayDamage[_replayCount] = FollowedDamage;
@@ -208,6 +211,7 @@ public sealed class AacDecoder : IAudioDecoder
         bool found = false;
         while (_replayCount < ProbeUnits && _src.TryReadPacket(out var packet))
         {
+            _limits.CheckPacketBytes(packet.Data.Length);
             _replay[_replayCount] = packet.Data.ToArray();
             _replayDiscard[_replayCount] = packet.DiscardEndFrames;
             _replayDamage[_replayCount] = FollowedDamage;
@@ -326,6 +330,7 @@ public sealed class AacDecoder : IAudioDecoder
             damaged = FollowedDamage;
             return false;
         }
+        _limits.CheckPacketBytes(packet.Data.Length);
         data = packet.Data;
         discardEnd = packet.DiscardEndFrames;
         damaged = FollowedDamage;

@@ -165,6 +165,7 @@ public sealed class AdtsPacketSource : IPacketSource
         else data = NextBlock();
         LastReadFollowedDamage = _damaged;
         _damaged = false;
+        _limits.CheckPacketBytes(data.Length);
         long index = _next++;
         packet = new PacketView(data, (index + 1) * FrameSamples, false, index * FrameSamples, FrameSamples);
         return true;

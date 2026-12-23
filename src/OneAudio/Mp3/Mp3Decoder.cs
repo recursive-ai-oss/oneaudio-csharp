@@ -196,6 +196,7 @@ public sealed class Mp3Decoder : IAudioDecoder
         limits.CheckSampleRate(first.SampleRate);
         reader.Lock(first);
 
+        limits.CheckPacketBytes(length);
         var tag = MpegTag.Parse(first, reader.Peek(length));
         if (tag.IsInfoFrame) reader.Advance(length);
         long audioStart = reader.Position;
@@ -266,6 +267,7 @@ public sealed class Mp3Decoder : IAudioDecoder
     private bool DecodeNextFrame()
     {
         if (!_reader.Next(out var h, out int length, long.MaxValue)) return false;
+        _limits.CheckPacketBytes(length);
         var frame = _reader.Peek(length);
         if (length == 0)
         {
