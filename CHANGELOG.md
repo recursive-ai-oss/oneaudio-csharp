@@ -56,6 +56,8 @@ versions follow [Semantic Versioning](https://semver.org/) once 1.0.0 is release
 - **AAC configs that declare `sbrPresentFlag` 0** were upsampled to twice the rate all the same when the stream carried SBR data.
 - **HE-AAC: a nearly silent high band got the wrong gain**, which could carry into the loud sound that followed. All SBR and
   parametric stereo conformance streams are now within the accuracy limit.
+- **An ID3v2 tag over `MaxMetadataBytes`** (large cover art) made MP3, ADTS and FLAC files fail to open. A tag that is only
+  skipped is no longer held to the limit.
 
 ## [1.9.1] - 2026-12-21
 

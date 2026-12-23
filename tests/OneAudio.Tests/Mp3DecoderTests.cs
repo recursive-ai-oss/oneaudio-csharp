@@ -131,13 +131,12 @@ public class Mp3DecoderTests
     }
 
     [Fact]
-    public void HugeId3TagIsRefusedBeforeAnyWork()
+    public void Id3TagThatClaimsMoreThanTheFileHoldsIsNotAudio()
     {
-        // A tag header that claims 256 MB: refused from the limit, nothing is read or allocated for it.
+        // A tag header that claims 256 MB in a 64-byte file: skipped to the end, nothing is allocated for it.
         var data = new byte[64];
         "ID3"u8.CopyTo(data); data[3] = 4; data[6] = 0x7F; data[7] = 0x7F; data[8] = 0x7F; data[9] = 0x7F;
-        var ex = Assert.Throws<AudioLimitExceededException>(() => Open(data));
-        Assert.Equal(nameof(AudioLimits.MaxMetadataBytes), ex.LimitName);
+        Assert.Throws<AudioFormatException>(() => Open(data));
     }
 
     [Fact]

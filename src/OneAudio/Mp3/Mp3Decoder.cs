@@ -161,14 +161,14 @@ public sealed class Mp3Decoder : IAudioDecoder
     /// Opens an MP3 stream. Most callers go through <see cref="AudioDecoder.Open"/> with <c>AddMp3()</c> registered.
     /// </summary>
     /// <param name="stream">Readable stream positioned at the start of the file.</param>
-    /// <param name="limits">Limits; <see cref="AudioLimits.Default"/> when null. ID3v2 tags larger than
-    /// <see cref="AudioLimits.MaxMetadataBytes"/> are refused (they are skipped without being read into memory, so the
-    /// limit only bounds the time a hostile file can cost), as is a first frame further than that from the start.</param>
+    /// <param name="limits">Limits; <see cref="AudioLimits.Default"/> when null. ID3v2 tags of any size are
+    /// skipped without being read into memory; a first frame further than <see cref="AudioLimits.MaxMetadataBytes"/> past them is
+    /// not looked for.</param>
     /// <param name="leaveOpen">Keep the stream open when the decoder is disposed.</param>
     /// <param name="cancellationToken">Observed while indexing.</param>
     /// <exception cref="UnsupportedAudioFormatException">The stream is Layer I or II audio.</exception>
     /// <exception cref="AudioFormatException">No MPEG audio frame was found.</exception>
-    /// <exception cref="AudioLimitExceededException">A tag or the channel count or sample rate exceeds <paramref name="limits"/>.</exception>
+    /// <exception cref="AudioLimitExceededException">The channel count or sample rate exceeds <paramref name="limits"/>.</exception>
     public static Mp3Decoder Open(Stream stream, AudioLimits? limits = null, bool leaveOpen = false, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(stream);
@@ -182,8 +182,7 @@ public sealed class Mp3Decoder : IAudioDecoder
             cancellationToken.ThrowIfCancellationRequested();
             int have = reader.Ensure(10);
             if (!IsId3v2Header(reader.Peek(have), out long size)) break;
-            limits.CheckMetadataBytes(size);
-            reader.Skip(size);
+            reader.Skip(size); // never read into memory, so MaxMetadataBytes does not apply
         }
 
         // A header right after the tags that names Layer I or II is refused by name, not mistaken for junk.

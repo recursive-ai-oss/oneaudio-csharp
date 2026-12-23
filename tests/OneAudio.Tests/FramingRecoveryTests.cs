@@ -251,6 +251,65 @@ public class FramingRecoveryTests
         Assert.Equal((ChannelMask)expected, dec.Format.ChannelMask);
     }
 
+    // A mono 8 kHz FLAC stream of constant 4096-sample frames with the given frame numbers and no declared length.
+    private static byte[] Numbered(IEnumerable<int> numbers)
+    {
+        var file = new List<byte>("fLaC"u8.ToArray()) { 0x80, 0, 0, 34, 0x10, 0, 0x10, 0, 0, 0, 0, 0, 0, 0, 0x01, 0xF4, 0x00, 0xF0 };
+        file.AddRange(new byte[4 + 16]); // sample count and MD5 unknown
+        foreach (int number in numbers)
+        {
+            var frame = new List<byte> { 0xFF, 0xF8, 0xC4, 0x08 };
+            frame.AddRange(System.Text.Encoding.UTF8.GetBytes(char.ConvertFromUtf32(number)));
+            frame.Add(Flac.FlacCrc.Crc8(frame.ToArray()));
+            frame.AddRange(new byte[] { 0, 0x10, 0 });
+            ushort crc = Flac.FlacCrc.Crc16(frame.ToArray());
+            frame.Add((byte)(crc >> 8));
+            frame.Add((byte)crc);
+            file.AddRange(frame);
+        }
+        return [.. file];
+    }
+
+    [Fact]
+    public void SilenceForMissingFlacFramesIsBounded()
+    {
+        // Jumps of 99 frames (50.7 s) each: silence stops at an hour. A jump of over a minute gets none.
+        Assert.Equal(101 * 4096 + 71 * 99 * 4096L, Length(Numbered(Enumerable.Range(0, 101).Select(i => i * 100))));
+        Assert.Equal(3 * 4096, Length(Numbered([0, 1000, 1001])));
+
+        static long Length(byte[] file)
+        {
+            using var dec = AudioDecoder.Open(new MemoryStream(file), Registry);
+            var buffer = new float[65536];
+            long total = 0;
+            int n;
+            while ((n = dec.Read(buffer)) > 0) total += n;
+            return total;
+        }
+    }
+
+    [Theory]
+    [InlineData("mp3", true)]
+    [InlineData("mp3", false)]
+    [InlineData("aac", true)]
+    [InlineData("aac", false)]
+    [InlineData("flac", true)]
+    [InlineData("flac", false)]
+    public void ATagOverTheMetadataLimitIsSkipped(string kind, bool seekable)
+    {
+        byte[] file = kind switch
+        {
+            "mp3" => File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "testdata", "mp3", "small_44100_2_joint.mp3")),
+            "aac" => Aac(),
+            _ => SixFrames().File,
+        };
+        Assert.Equal(Decode(file), Decode(Join([Id3(2 << 20), file]), seekable: seekable));
+
+        // A tag that claims more than the file holds.
+        var truncated = Join([Id3(2 << 20)[..1000], file]);
+        Assert.Throws<AudioFormatException>(() => Decode(truncated, seekable: seekable));
+    }
+
     private sealed class ForwardOnly(byte[] data) : MemoryStream(data)
     {
         public override bool CanSeek => false;

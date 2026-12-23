@@ -27,8 +27,8 @@ namespace OneAudio.Flac;
 /// <b>Strictness.</b> Every frame is checked against its CRC-8 and CRC-16. A frame that changes the sample rate,
 /// channel count or bit depth, exceeds the STREAMINFO block size or maximum frame size, or pushes the stream past the STREAMINFO sample
 /// count is rejected with <see cref="AudioFormatException"/> after the frames before it have been delivered.
-/// In a native or Ogg stream, frames missing from the numbering are replaced by silence (at most <see cref="AudioLimits.MaxSamples"/> at a
-/// time), and a stream that ends between frames before the STREAMINFO sample count is also an <see cref="AudioFormatException"/>.
+/// In a native or Ogg stream, frames missing from the numbering are replaced by silence (up to a minute for one gap and an hour
+/// per stream or link; a larger jump gets none), and a stream that ends between frames before the STREAMINFO sample count is also an <see cref="AudioFormatException"/>.
 /// A STREAMINFO sample count of 0 means "unknown": <see cref="LengthFrames"/> is then -1 (or the container's figure for
 /// Ogg). Metadata the decoder does not use (pictures, cue sheets, padding, application blocks) is skipped without
 /// being buffered; a SEEKTABLE or VORBIS_COMMENT block larger than <see cref="AudioLimits.MaxMetadataBytes"/> is skipped too.
@@ -93,6 +93,7 @@ public sealed class FlacDecoder : IAudioDecoder
     private int _pendingLength;
     private FlacFrameHeader _previous, _probed;   // the last frame read, when _hasPrevious; the last one a search found
     private bool _hasPrevious;
+    private long _filled;                         // silence inserted since the link or seek began
     private bool _cutShort;                       // the stream ended before the STREAMINFO sample count
     private ChannelMask? _channelMask;            // from the Vorbis comment, RFC 9639 section 8.6.2
     private bool _positionFromHeader;
@@ -383,7 +384,6 @@ public sealed class FlacDecoder : IAudioDecoder
         // ID3v2 tags, which some taggers put in front, are not part of the stream.
         for (int tags = 0; tags < 8 && tmp.EnsureBytes(10) && Mp3.Mp3Decoder.IsId3v2Header(tmp.Peek(10), out long size); tags++)
         {
-            limits.CheckMetadataBytes(size);
             if (!tmp.Skip(size)) throw new AudioFormatException("The file ends inside its ID3v2 tag.");
         }
         if (!tmp.EnsureBytes(4) || !tmp.Peek(4).SequenceEqual("fLaC"u8)) throw new AudioFormatException("Missing fLaC marker.");
@@ -583,6 +583,7 @@ public sealed class FlacDecoder : IAudioDecoder
                 if (pkt.IsHeader)
                 {
                     _hasPrevious = false; // a new link numbers its frames from the start
+                    _filled = 0;
                     _nextLink = ParseIdentification(pkt.Data, _limits, out _nextLinkHeaders);
                     if (_ogg is not null) _nextLinkHeaders = HeaderPackets(pkt.Data, _nextLinkHeaders);
                     continue;
@@ -625,8 +626,7 @@ public sealed class FlacDecoder : IAudioDecoder
             gap = h.Variable
                 ? (long)h.Number - (long)_previous.Number - _previous.BlockSize
                 : ((long)h.Number - (long)_previous.Number - 1) * _si.MaxBlockSize;
-            gap = Math.Max(0, gap);
-            _limits.CheckSamples(gap);
+            gap = SilenceGap.Fill(gap, _si.SampleRate, ref _filled);
         }
         _previous = h;
         _hasPrevious = true;
@@ -775,6 +775,7 @@ public sealed class FlacDecoder : IAudioDecoder
     private void Repositioned()
     {
         _silent = _hasPrevious = _cutShort = false;
+        _filled = 0;
         _pendingLength = 0;
     }
 

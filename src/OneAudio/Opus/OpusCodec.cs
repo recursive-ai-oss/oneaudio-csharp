@@ -541,7 +541,7 @@ public sealed class OpusStreamDecoder : IAudioDecoder
         start -= _startOffset + DurationOf(packet);
         var at = ogg.RestOfPage;
         while (ogg.TryPeekPacket(ref at, out var next)) start -= DurationOf(next);
-        long missing = OggGap.Fill(start - _granule, 48000, ref _filled);
+        long missing = SilenceGap.Fill(start - _granule, 48000, ref _filled);
         if (missing == 0) return;
         _silence = missing - Math.Clamp(Math.Max(_head.PreSkip, _discardUntil) - _granule, 0, missing);
         _granule = start;

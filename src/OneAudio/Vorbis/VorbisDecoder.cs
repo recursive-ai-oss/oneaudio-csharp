@@ -399,7 +399,7 @@ public sealed class VorbisDecoder : IAudioDecoder
             end -= prev / 4 + n / 4;
             prev = n;
         }
-        long missing = OggGap.Fill(end - _gpos, _format.SampleRate, ref _filled);
+        long missing = SilenceGap.Fill(end - _gpos, _format.SampleRate, ref _filled);
         if (missing == 0) return false;
         _gpos = end;
         long skip = Math.Min(_skipFrames, missing);

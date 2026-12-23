@@ -58,7 +58,7 @@ public static class AudioDecoder
         if (Mp3.Mp3Decoder.IsId3v2Header(head[..n], out _))
         {
             // Tags in front can be longer than the sniffed bytes, and say nothing about what follows: look behind them.
-            var behind = DetectBehindId3(ref source, head[..n], registry, limits, cancellationToken);
+            var behind = DetectBehindId3(ref source, head[..n], registry, cancellationToken);
             format = behind ?? format;
         }
         format = format
@@ -71,7 +71,7 @@ public static class AudioDecoder
     // The format that follows the ID3v2 tags, with the source left at its start. Null when it is not recognised: a seekable
     // source is then back where it was, a forward-only one past the tags.
     private static IContainerFormat? DetectBehindId3(
-        ref Stream source, ReadOnlySpan<byte> sniffed, AudioCodecRegistry registry, AudioLimits limits, CancellationToken cancellationToken)
+        ref Stream source, ReadOnlySpan<byte> sniffed, AudioCodecRegistry registry, CancellationToken cancellationToken)
     {
         long start = source.CanSeek ? source.Position : 0;
         Span<byte> head = stackalloc byte[AudioCodecRegistry.SniffBytes];
@@ -80,7 +80,6 @@ public static class AudioDecoder
         Span<byte> scratch = stackalloc byte[512];
         for (int tags = 0; tags < 8 && Mp3.Mp3Decoder.IsId3v2Header(head[..n], out long size); tags++)
         {
-            limits.CheckMetadataBytes(size);
             if (source.CanSeek)
             {
                 source.Position += Math.Min(size, Math.Max(0, source.Length - source.Position));
