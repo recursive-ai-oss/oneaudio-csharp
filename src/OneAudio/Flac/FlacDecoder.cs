@@ -179,8 +179,9 @@ public sealed class FlacDecoder : IAudioDecoder
     {
         if (!packets.TryReadPacket(out var first)) throw new AudioFormatException("Missing Ogg FLAC identification header.");
         var si = ParseIdentification(first.Data, limits, out int headerPackets);
+        if (packets is OggPacketSource) headerPackets = HeaderPackets(first.Data, headerPackets);
         var dec = new FlacDecoder(si, limits, packets, null, false);
-        dec.ReadMetadataPackets(headerPackets, readComments: true);
+        headerPackets = dec.ReadMetadataPackets(headerPackets, readComments: true);
         if (dec._ogg is { CanSeek: true } ogg)
         {
             // Learn every link's format from its headers so runs of identical links can be played through and seeks can cross them.
@@ -222,15 +223,27 @@ public sealed class FlacDecoder : IAudioDecoder
         return FlacStreamInfo.Parse(d.Slice(17, FlacStreamInfo.Size), limits);
     }
 
-    /// <summary>Reads the metadata packets that follow an identification packet; the first link's comments are kept.</summary>
-    private void ReadMetadataPackets(int count, bool readComments)
+    // In Ogg a header count of 0 means "unknown" (RFC 9639 section 10.1), returned as -1: unless STREAMINFO is marked as the
+    // last block, the headers run up to the block that is. Other containers pass STREAMINFO alone and count 0.
+    private static int HeaderPackets(ReadOnlySpan<byte> identification, int count) =>
+        count == 0 && (identification[13] & 0x80) == 0 ? -1 : count;
+
+    /// <summary>
+    /// Reads the metadata packets that follow an identification packet, <paramref name="count"/> of them or, when it is
+    /// negative, up to the last block; the first link's comments are kept. Returns how many there were.
+    /// </summary>
+    private int ReadMetadataPackets(int count, bool readComments)
     {
-        for (int i = 0; i < count; i++)
+        int read = 0;
+        while (count < 0 || read < count)
         {
             if (!_packets!.TryReadPacket(out var p)) throw EndsInHeaders();
             int type = CheckMetadataPacket(p.Data);
+            _limits.CheckContainerElements(++read);
             if (readComments && type == 4 && !_haveComments && p.Data.Length - 4 <= _limits.MaxMetadataBytes) ParseVorbisComment(p.Data[4..]);
+            if (count < 0 && (p.Data[0] & 0x80) != 0) break;
         }
+        return read;
     }
 
     private static AudioFormatException EndsInHeaders() => new("Ogg FLAC stream ends inside its headers.");
@@ -319,7 +332,7 @@ public sealed class FlacDecoder : IAudioDecoder
     /// </summary>
     private bool ContinueLink(long runPosition)
     {
-        for (; _nextLinkHeaders > 0; _nextLinkHeaders--)
+        while (_nextLinkHeaders != 0)
         {
             if (!_packets!.TryReadPacket(out var p))
             {
@@ -328,6 +341,8 @@ public sealed class FlacDecoder : IAudioDecoder
                 throw EndsInHeaders();
             }
             CheckMetadataPacket(p.Data);
+            if (_nextLinkHeaders > 0) _nextLinkHeaders--;
+            else if ((p.Data[0] & 0x80) != 0) _nextLinkHeaders = 0;
         }
         var si = _nextLink!;
         _nextLink = null;
@@ -514,6 +529,7 @@ public sealed class FlacDecoder : IAudioDecoder
                 if (pkt.IsHeader)
                 {
                     _nextLink = ParseIdentification(pkt.Data, _limits, out _nextLinkHeaders);
+                    if (_ogg is not null) _nextLinkHeaders = HeaderPackets(pkt.Data, _nextLinkHeaders);
                     continue;
                 }
                 // Audio past the declared sample count (possible only in a damaged stream) is not delivered.

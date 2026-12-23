@@ -549,7 +549,15 @@ public sealed class OggPacketSource : IPacketSource
                 if (_packetIndexInLink == 0)
                 {
                     if (d.Length >= 9 && d[0] == 0x7F) _flacHeadersLeft = (d[7] << 8) | d[8];
+                    // A count of 0 is "unknown" (RFC 9639 section 10.1): the headers then end at the metadata block marked last.
+                    if (_flacHeadersLeft == 0 && d.Length > 13 && d[0] == 0x7F && (d[13] & 0x80) == 0) _flacHeadersLeft = -1;
                     last = _flacHeadersLeft == 0;
+                    return true;
+                }
+                if (_flacHeadersLeft < 0 && d.Length > 0 && d[0] != 0xFF) // 0xFF begins an audio frame, never a metadata block
+                {
+                    last = (d[0] & 0x80) != 0;
+                    if (last) _flacHeadersLeft = 0;
                     return true;
                 }
                 if (_flacHeadersLeft > 0)

@@ -19,6 +19,7 @@ versions follow [Semantic Versioning](https://semver.org/) once 1.0.0 is release
 
 - **A lost or damaged Ogg page leaves silence in its place** (Vorbis, Opus), so the audio that follows keeps its position and a file delivers its stated length. It was played early by the length of the loss.
 - **Opus: a stream whose granule positions start late** (cut from a longer one, RFC 7845 section 4.5) no longer counts that offset in `LengthFrames`, and its end is trimmed and its seeks land correctly. Chained files are handled link by link.
+- **Ogg FLAC with an unknown header packet count** (0, RFC 9639 section 10.1) is read; it was refused.
 - **Decoder setup in chained streams is bounded** in proportion to the bytes read (see `AudioLimits.MaxSetupBytes`), and links of
   the same shape share their buffers.
 - **Decoders carry on when a packet source that ran out has packets again.** A source that is still receiving data may return false from `IPacketSource.TryReadPacket` and deliver more later: the Opus, Vorbis and Ogg FLAC decoders stayed ended after the first false, and they now ask again on the next read. A seek that runs out of packets before reaching its target (Ogg FLAC, AMR, Vorbis over another packet source) is completed by later reads instead of being cut short. The output is the same as an uninterrupted decode. Creating a decoder still needs the header packets (and, for AAC, the access units it probes) to be there.
