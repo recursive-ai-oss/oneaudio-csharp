@@ -29,6 +29,7 @@ internal sealed class VorbisSetup
     public VorbisMode[] Modes { get; private set; } = [];
     public string Vendor { get; private set; } = "";
     public IReadOnlyList<string> Comments { get; private set; } = [];
+    private byte[] _setupPacket = [];
 
     /// <summary>Block size in samples for a mode's flag.</summary>
     public int BlockSizeOf(VorbisMode m) => m.LongBlock ? BlockSize1 : BlockSize0;
@@ -120,12 +121,25 @@ internal sealed class VorbisSetup
     }
 
     /// <summary>Parses the setup header (section 4.2.4).</summary>
-    public void ParseSetup(ReadOnlySpan<byte> packet, AudioLimits limits, SetupAllowance? allowance = null)
+    /// <param name="packet">The setup header packet.</param>
+    /// <param name="limits">Limits for untrusted input.</param>
+    /// <param name="allowance">Charged for what gets built.</param>
+    /// <param name="twin">
+    /// A setup the same decoder parsed before under the same limits. When it came from the same bytes for the same stream
+    /// shape, its tables are shared instead of built again; only one link decodes at a time, so their scratch can be too.
+    /// </param>
+    public void ParseSetup(ReadOnlySpan<byte> packet, AudioLimits limits, SetupAllowance? allowance = null, VorbisSetup? twin = null)
     {
         // The allowance also covers the synthesizer built from this setup.
         limits.CheckMetadataBytes(packet.Length);
         allowance?.Read(packet.Length);
         allowance?.SpendSynthesizer(Channels, BlockSize0, BlockSize1);
+        if (twin is not null && twin.Channels == Channels && twin.BlockSize0 == BlockSize0 && twin.BlockSize1 == BlockSize1
+            && packet.SequenceEqual(twin._setupPacket))
+        {
+            (Books, Floors, Residues, Mappings, Modes, _setupPacket) = (twin.Books, twin.Floors, twin.Residues, twin.Mappings, twin.Modes, twin._setupPacket);
+            return;
+        }
         CheckHeader(packet, 5);
         var r = new VorbisBitReader(packet[7..]);
         long budget = limits.MaxSetupBytes;
@@ -230,5 +244,6 @@ internal sealed class VorbisSetup
         Residues = residues;
         Mappings = mappings;
         Modes = modes;
+        _setupPacket = packet.ToArray();
     }
 }
