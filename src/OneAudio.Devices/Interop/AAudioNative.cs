@@ -182,11 +182,29 @@ internal static unsafe partial class AAudioNative
     [LibraryImport(Lib, EntryPoint = "AAudioStream_getTimestamp")]
     public static partial int GetTimestamp(nint stream, int clockId, out long framePosition, out long timeNanoseconds);
 
+    /// <summary>Writes the whole frames of <paramref name="samples"/>, or as many as fit in the time; returns the frames taken, or an error.</summary>
+    public static int Write(nint stream, ReadOnlySpan<float> samples, int channels, long timeoutNanoseconds)
+    {
+        fixed (float* buffer = samples)
+        {
+            return NativeWrite(stream, buffer, samples.Length / channels, timeoutNanoseconds);
+        }
+    }
+
+    /// <summary>Fills the whole frames of <paramref name="samples"/>, or as many as arrive in the time; returns the frames read, or an error.</summary>
+    public static int Read(nint stream, Span<float> samples, int channels, long timeoutNanoseconds)
+    {
+        fixed (float* buffer = samples)
+        {
+            return NativeRead(stream, buffer, samples.Length / channels, timeoutNanoseconds);
+        }
+    }
+
     [LibraryImport(Lib, EntryPoint = "AAudioStream_write")]
-    public static partial int Write(nint stream, float* buffer, int frames, long timeoutNanoseconds);
+    private static partial int NativeWrite(nint stream, float* buffer, int frames, long timeoutNanoseconds);
 
     [LibraryImport(Lib, EntryPoint = "AAudioStream_read")]
-    public static partial int Read(nint stream, float* buffer, int frames, long timeoutNanoseconds);
+    private static partial int NativeRead(nint stream, float* buffer, int frames, long timeoutNanoseconds);
 
     // setpriority(PRIO_PROCESS, 0, ...) acts on the calling thread on Linux; -16 is Android's priority for audio threads.
     [LibraryImport("libc", EntryPoint = "setpriority")]

@@ -343,37 +343,31 @@ internal sealed class AAudioStream : IOpenDevice
         }
     }
 
-    private unsafe void WriteBlock()
+    private void WriteBlock()
     {
         _engine.Render(_block);
-        fixed (float* samples = _block)
+        for (int done = 0; done < _burst && Volatile.Read(ref _closing) == 0;)
         {
-            for (int done = 0; done < _burst && Volatile.Read(ref _closing) == 0;)
+            int count = AAudioNative.Write(_stream, _block.AsSpan(done * Format.Channels), Format.Channels, TransferNanoseconds);
+            if (!Check(count))
             {
-                int count = AAudioNative.Write(_stream, samples + (done * Format.Channels), _burst - done, TransferNanoseconds);
-                if (!Check(count))
-                {
-                    return;
-                }
+                return;
+            }
 
-                done += count;
-                if (count == 0 && !Volatile.Read(ref _wanted))
-                {
-                    return; // a device that takes nothing must not hold up a pause
-                }
+            done += count;
+            if (count == 0 && !Volatile.Read(ref _wanted))
+            {
+                return; // a device that takes nothing must not hold up a pause
             }
         }
     }
 
-    private unsafe void ReadBlock()
+    private void ReadBlock()
     {
-        fixed (float* samples = _block)
+        int count = AAudioNative.Read(_stream, _block, Format.Channels, TransferNanoseconds);
+        if (Check(count) && count > 0)
         {
-            int count = AAudioNative.Read(_stream, samples, _burst, TransferNanoseconds);
-            if (Check(count) && count > 0)
-            {
-                _engine.Capture(_block.AsSpan(0, count * Format.Channels));
-            }
+            _engine.Capture(_block.AsSpan(0, count * Format.Channels));
         }
     }
 
