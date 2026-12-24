@@ -5,6 +5,13 @@ versions follow [Semantic Versioning](https://semver.org/) once 1.0.0 is release
 
 ## [Unreleased]
 
+### Fixed
+
+- **Android on arm64: the program ended at the first sound** when .NET ran it with CoreCLR (a segmentation fault in the system's
+  audio library, at its first call into the library). The AAudio backend no longer gives AAudio any callback: a thread of its own
+  writes and reads with AAudio's blocking calls, and a disconnect is learned from their results. The output buffer holds one block
+  more than before, so latency is a few milliseconds higher.
+
 ## [1.11.1] - 2026-12-24
 
 ### Security

@@ -25,9 +25,6 @@ internal static unsafe partial class AAudioNative
     public const int ContentSonification = 4;
     public const int InputPresetGeneric = 1;
 
-    public const int CallbackContinue = 0;
-    public const int CallbackStop = 1;
-
     public const int StateStarting = 3;
     public const int StateStarted = 4;
     public const int StatePausing = 5;
@@ -125,17 +122,8 @@ internal static unsafe partial class AAudioNative
     [LibraryImport(Lib, EntryPoint = "AAudioStreamBuilder_setPerformanceMode")]
     public static partial void SetPerformanceMode(nint builder, int mode);
 
-    [LibraryImport(Lib, EntryPoint = "AAudioStreamBuilder_setFramesPerDataCallback")]
-    public static partial void SetFramesPerDataCallback(nint builder, int frames);
-
     [LibraryImport(Lib, EntryPoint = "AAudioStreamBuilder_setBufferCapacityInFrames")]
     public static partial void SetBufferCapacity(nint builder, int frames);
-
-    [LibraryImport(Lib, EntryPoint = "AAudioStreamBuilder_setDataCallback")]
-    private static partial void SetDataCallback(nint builder, nint callback, nint userData);
-
-    [LibraryImport(Lib, EntryPoint = "AAudioStreamBuilder_setErrorCallback")]
-    private static partial void SetErrorCallback(nint builder, nint callback, nint userData);
 
     [LibraryImport(Lib, EntryPoint = "AAudioStreamBuilder_openStream")]
     public static partial int OpenStream(nint builder, out nint stream);
@@ -194,64 +182,16 @@ internal static unsafe partial class AAudioNative
     [LibraryImport(Lib, EntryPoint = "AAudioStream_getTimestamp")]
     public static partial int GetTimestamp(nint stream, int clockId, out long framePosition, out long timeNanoseconds);
 
-    /// <summary>Installs the data and error callbacks on a builder; <paramref name="client"/> receives them until its handle is freed.</summary>
-    public static void SetCallbacks(nint builder, GCHandle client)
-    {
-        nint user = GCHandle.ToIntPtr(client);
-        SetDataCallback(builder, (nint)(delegate* unmanaged<nint, nint, nint, int, int>)&OnData, user);
-        SetErrorCallback(builder, (nint)(delegate* unmanaged<nint, nint, int, void>)&OnError, user);
-    }
+    [LibraryImport(Lib, EntryPoint = "AAudioStream_write")]
+    public static partial int Write(nint stream, float* buffer, int frames, long timeoutNanoseconds);
 
-    // The system calls this on its own high-priority thread. It must not allocate, block or throw; the client is the stream, whose
-    // handlers keep to that.
-    [UnmanagedCallersOnly]
-    private static int OnData(nint stream, nint user, nint audio, int frames)
-    {
-        var client = (IAAudioClient)GCHandle.FromIntPtr(user).Target!;
-        if (client.IsClosing || frames <= 0)
-        {
-            return CallbackStop;
-        }
+    [LibraryImport(Lib, EntryPoint = "AAudioStream_read")]
+    public static partial int Read(nint stream, float* buffer, int frames, long timeoutNanoseconds);
 
-        client.Enter();
-        int samples = frames * client.Channels;
-        if (client.IsOutput)
-        {
-            client.OnOutput(new Span<float>((void*)audio, samples));
-        }
-        else
-        {
-            client.OnInput(new ReadOnlySpan<float>((void*)audio, samples));
-        }
+    // setpriority(PRIO_PROCESS, 0, ...) acts on the calling thread on Linux; -16 is Android's priority for audio threads.
+    [LibraryImport("libc", EntryPoint = "setpriority")]
+    private static partial int SetPriority(int which, int who, int priority);
 
-        client.Leave();
-        return CallbackContinue;
-    }
-
-    [UnmanagedCallersOnly]
-    private static void OnError(nint stream, nint user, int error)
-    {
-        ((IAAudioClient)GCHandle.FromIntPtr(user).Target!).OnError(error);
-    }
-}
-
-/// <summary>What the native callbacks talk to: the stream. Kept as an interface so the unsafe trampolines stay in this folder.</summary>
-internal interface IAAudioClient
-{
-    int Channels { get; }
-
-    bool IsOutput { get; }
-
-    bool IsClosing { get; }
-
-    /// <summary>Marks a data callback as running, so pausing and closing can wait for it.</summary>
-    void Enter();
-
-    void Leave();
-
-    void OnOutput(Span<float> buffer);
-
-    void OnInput(ReadOnlySpan<float> buffer);
-
-    void OnError(int error);
+    /// <summary>Gives the calling thread the priority of an audio thread, if the system allows it; .NET's thread priorities do nothing here.</summary>
+    public static void RaiseThreadPriority() => _ = SetPriority(0, 0, -16);
 }

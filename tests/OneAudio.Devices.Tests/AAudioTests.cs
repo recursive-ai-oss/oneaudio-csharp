@@ -94,9 +94,8 @@ public class AAudioTests
     {
         var engine = new LossRecorder();
         var stream = new AAudioStream(DeviceDirection.Output, engine, new AudioDeviceFormat(48_000, 2));
-        IAAudioClient client = stream;
-        client.OnError(AAudioNative.ErrorDisconnected);
-        client.OnError(AAudioNative.ErrorDisconnected);
+        stream.OnError(AAudioNative.ErrorDisconnected);
+        stream.OnError(AAudioNative.ErrorDisconnected);
         Assert.Equal(1, engine.Lost);
         Assert.Equal("AAudio device disconnected", engine.Reason);
         Assert.False(stream.Start(out string reason));

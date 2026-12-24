@@ -1,11 +1,10 @@
-using System.Runtime.InteropServices;
 using OneAudio.Devices.Interop;
 
 namespace OneAudio.Devices;
 
 /// <summary>
 /// Android audio through AAudio (the NDK's native audio API, Android 8.0 / API level 26 or later). Streams are shared, 32-bit float, low-latency
-/// and driven by AAudio's own data callback on a high-priority system thread, so the engine renders straight into the device buffer.
+/// and fed by a thread of the stream's own with blocking writes (AAudio gets no callback to call).
 /// <para>
 /// AAudio cannot enumerate devices, so <see cref="List"/> shows one entry, the system default (id <c>default</c>); a specific device is opened by
 /// the decimal Android audio device id passed as <see cref="DeviceStreamOptions.DeviceId"/>. When the system changes the route of a default
@@ -98,7 +97,6 @@ public sealed class AAudioBackend : IAudioDeviceBackend
         }
 
         var client = new AAudioStream(direction, engine, new AudioDeviceFormat(o.SampleRate, o.Channels));
-        var handle = GCHandle.Alloc(client);
         nint native = 0;
         try
         {
@@ -112,11 +110,6 @@ public sealed class AAudioBackend : IAudioDeviceBackend
             if (deviceId != 0)
             {
                 AAudioNative.SetDeviceId(builder, deviceId);
-            }
-
-            if (o.PeriodFrames > 0)
-            {
-                AAudioNative.SetFramesPerDataCallback(builder, o.PeriodFrames);
             }
 
             if (output)
@@ -134,12 +127,10 @@ public sealed class AAudioBackend : IAudioDeviceBackend
                 }
             }
 
-            AAudioNative.SetCallbacks(builder, handle);
             result = AAudioNative.OpenStream(builder, out native);
             if (result != AAudioNative.Ok || native == 0)
             {
                 reason = $"AAudio could not open the {(output ? "output" : "input")} stream (code {result})";
-                handle.Free();
                 return false;
             }
 
@@ -149,13 +140,24 @@ public sealed class AAudioBackend : IAudioDeviceBackend
             {
                 reason = $"AAudio opened {rate} Hz x {channels} instead of the {o.SampleRate} Hz x {o.Channels} asked for";
                 _ = AAudioNative.Close(native);
-                handle.Free();
                 return false;
             }
 
             int burst = Math.Max(AAudioNative.GetFramesPerBurst(native), 16);
             int capacityFrames = AAudioNative.GetBufferCapacity(native);
+            // The frames moved at a time: what was asked for, or whole bursts of at least 5 ms, so that the thread does not wake needlessly
+            // often. The buffer holds at least two such blocks, so that one is being heard while the next is made.
+            int block = o.PeriodFrames > 0 ? o.PeriodFrames : (rate / 200 + burst - 1) / burst * burst;
+            if (capacityFrames > 0)
+            {
+                block = Math.Min(block, Math.Max(capacityFrames / 2, 1));
+            }
+
             int target = AAudioLogic.BufferTarget(burst, capacityFrames, o.BufferFrames, o.LatencyMilliseconds, rate);
+            if (output && o.BufferFrames <= 0)
+            {
+                target = AAudioLogic.BufferTarget(burst, capacityFrames, Math.Max(target, 2 * block) + block, o.LatencyMilliseconds, rate);
+            }
             int actual = AAudioNative.SetBufferSize(native, target);
             int buffer = actual > 0 ? actual : AAudioNative.GetBufferSize(native);
 
@@ -167,7 +169,7 @@ public sealed class AAudioBackend : IAudioDeviceBackend
                 info = new AudioDeviceInfo(deviceId.ToString(System.Globalization.CultureInfo.InvariantCulture), "Android audio device " + deviceId, direction, false, 0, 0, 0, DeviceBackendKind.AAudio);
             }
 
-            client.Attach(native, handle, info, burst, Math.Max(buffer, burst), detail);
+            client.Attach(native, info, block, Math.Max(buffer, burst), detail);
             stream = client;
             reason = string.Empty;
             return true;
@@ -178,11 +180,6 @@ public sealed class AAudioBackend : IAudioDeviceBackend
             if (native != 0)
             {
                 _ = AAudioNative.Close(native);
-            }
-
-            if (handle.IsAllocated)
-            {
-                handle.Free();
             }
 
             throw;

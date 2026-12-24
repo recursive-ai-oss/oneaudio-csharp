@@ -1,28 +1,34 @@
-using System.Runtime.InteropServices;
 using System.Threading;
 using OneAudio.Devices.Interop;
 
 namespace OneAudio.Devices;
 
 /// <summary>
-/// One open AAudio stream. AAudio calls <c>OnOutput</c> (or <c>OnInput</c>) on its own thread whenever the device wants (or has) a
-/// burst; the stream hands the device's buffer straight to the engine, so the callback copies and allocates nothing. The device's own counters
-/// supply the position (timestamp, frames read) and the xrun count.
+/// One open AAudio stream, fed by a thread of its own with AAudio's blocking write (or read). No callback is given to AAudio: on arm64, the
+/// system checks where its libraries' indirect calls go, and a call from them into code a .NET runtime made while running ends the process.
+/// The thread allocates nothing once it runs. The device's own counters supply the position (timestamp, frames read) and the xrun count.
 /// </summary>
-internal sealed class AAudioStream : IOpenDevice, IAAudioClient
+internal sealed class AAudioStream : IOpenDevice
 {
     private static readonly long s_waitNanoseconds = 2_000_000_000;
+
+    private const long TransferNanoseconds = 100_000_000; // how long one write or read may block before the stream is looked at again
 
     private readonly DeviceDirection _direction;
     private readonly IDeviceEngine _engine;
     private nint _stream;
-    private GCHandle _handle;
     private string? _detail;
     private int _burst;
     private int _buffer;
     private AudioDeviceInfo _info;
     private int _closing;
-    private int _inCallback;
+    private readonly object _gate = new();
+    private Thread? _thread;
+    private float[] _block = [];
+    private bool _wanted; // under _gate: the thread is to move sound
+    private bool _busy; // under _gate: the thread is moving a block
+    private bool _done; // under _gate: the thread has ended
+    private bool _closeWanted; // under _gate: the thread is to close the stream as it ends
     private int _lost;
     private int _seenXruns;
     private long _played;
@@ -36,15 +42,20 @@ internal sealed class AAudioStream : IOpenDevice, IAAudioClient
         Format = format;
     }
 
-    /// <summary>Completes construction once the system has opened the stream and the callbacks may find it.</summary>
-    internal void Attach(nint stream, GCHandle handle, AudioDeviceInfo info, int burst, int buffer, string detail)
+    /// <summary>Completes construction once the system has opened the stream.</summary>
+    /// <param name="stream">The open AAudio stream.</param>
+    /// <param name="info">The device it is on.</param>
+    /// <param name="block">Frames moved at a time.</param>
+    /// <param name="buffer">Frames the stream's buffer holds.</param>
+    /// <param name="detail">What to say about the stream.</param>
+    internal void Attach(nint stream, AudioDeviceInfo info, int block, int buffer, string detail)
     {
         _stream = stream;
-        _handle = handle;
         _info = info;
-        _burst = burst;
+        _burst = block;
         _buffer = buffer;
         _detail = detail;
+        _block = GC.AllocateArray<float>(block * Format.Channels, pinned: true);
     }
 
     public AudioDeviceFormat Format { get; }
@@ -54,12 +65,6 @@ internal sealed class AAudioStream : IOpenDevice, IAAudioClient
     public int PeriodFrames => _burst;
 
     public int BufferFrames => _buffer;
-
-    int IAAudioClient.Channels => Format.Channels;
-
-    bool IAAudioClient.IsOutput => _direction == DeviceDirection.Output;
-
-    bool IAAudioClient.IsClosing => Volatile.Read(ref _closing) != 0;
 
     public string? Detail => _detail;
 
@@ -144,6 +149,18 @@ internal sealed class AAudioStream : IOpenDevice, IAAudioClient
         }
 
         _running = true;
+        lock (_gate)
+        {
+            _wanted = true;
+            if (_thread is null)
+            {
+                _thread = new Thread(Run) { IsBackground = true, Name = "AAudio " + _direction, Priority = ThreadPriority.Highest };
+                _thread.Start();
+            }
+
+            Monitor.PulseAll(_gate);
+        }
+
         return true;
     }
 
@@ -198,6 +215,8 @@ internal sealed class AAudioStream : IOpenDevice, IAAudioClient
 
     public void Pause()
     {
+        // The thread finishes its block while the stream still runs, so that none of it is left over.
+        Park();
         _running = false;
         if (Volatile.Read(ref _lost) != 0 || Volatile.Read(ref _closing) != 0)
         {
@@ -208,8 +227,7 @@ internal sealed class AAudioStream : IOpenDevice, IAAudioClient
         bool input = _direction == DeviceDirection.Input;
         _ = input ? AAudioNative.RequestStop(_stream) : AAudioNative.RequestPause(_stream);
         WaitUntilSettled(input ? AAudioNative.StateStopped : AAudioNative.StatePaused);
-        WaitForCallbackToLeave();
-    }
+            }
 
     public void Dispose()
     {
@@ -218,34 +236,167 @@ internal sealed class AAudioStream : IOpenDevice, IAAudioClient
             return;
         }
 
-        // Stop first: the system guarantees no callback runs once a stream has stopped, and closing from the callback thread is not allowed.
+        Thread? thread;
+        lock (_gate)
+        {
+            _wanted = false;
+            Monitor.PulseAll(_gate);
+            thread = _thread;
+        }
+
+        // Whoever is last to use the stream closes it: a thread held up in the program's own render code must not find it gone.
+        if (thread is not null && thread != Thread.CurrentThread)
+        {
+            _ = thread.Join(TimeSpan.FromSeconds(2));
+        }
+
+        lock (_gate)
+        {
+            if (thread is not null && !_done)
+            {
+                _closeWanted = true;
+                return;
+            }
+        }
+
+        Close();
+    }
+
+    private void Close()
+    {
         _ = AAudioNative.RequestStop(_stream);
         WaitUntilSettled(AAudioNative.StateStopped);
         _ = AAudioNative.Close(_stream);
         _stream = 0;
-        WaitForCallbackToLeave();
-        _handle.Free();
     }
 
-    void IAAudioClient.Enter() => Interlocked.Exchange(ref _inCallback, 1);
-
-    void IAAudioClient.Leave() => Volatile.Write(ref _inCallback, 0);
-
-    void IAAudioClient.OnOutput(Span<float> buffer)
+    // Stops the thread moving sound and waits (bounded) for the block it is on.
+    private void Park()
     {
-        _engine.Render(buffer);
-        ReportXruns();
+        lock (_gate)
+        {
+            _wanted = false;
+            if (_thread == Thread.CurrentThread)
+            {
+                return;
+            }
+
+            long deadline = AAudioNative.MonotonicNanoseconds() + s_waitNanoseconds;
+            while (_busy)
+            {
+                long remaining = deadline - AAudioNative.MonotonicNanoseconds();
+                if (remaining <= 0 || !Monitor.Wait(_gate, TimeSpan.FromTicks(remaining / 100)))
+                {
+                    return;
+                }
+            }
+        }
     }
 
-    void IAAudioClient.OnInput(ReadOnlySpan<float> buffer)
+    private void Run()
     {
-        _engine.Capture(buffer);
-        ReportXruns();
+        AAudioNative.RaiseThreadPriority();
+        while (true)
+        {
+            lock (_gate)
+            {
+                while (!_wanted && Volatile.Read(ref _closing) == 0)
+                {
+                    _ = Monitor.Wait(_gate);
+                }
+
+                if (Volatile.Read(ref _closing) != 0)
+                {
+                    break;
+                }
+
+                _busy = true;
+            }
+
+            if (_direction == DeviceDirection.Output)
+            {
+                WriteBlock();
+            }
+            else
+            {
+                ReadBlock();
+            }
+
+            ReportXruns();
+            lock (_gate)
+            {
+                _busy = false;
+                Monitor.PulseAll(_gate);
+            }
+        }
+
+        bool close;
+        lock (_gate)
+        {
+            _done = true;
+            close = _closeWanted;
+        }
+
+        if (close)
+        {
+            Close();
+        }
     }
 
-    void IAAudioClient.OnError(int error)
+    private unsafe void WriteBlock()
     {
-        // Called from a system thread; the stream is not closed here (the NDK forbids it), only reported. The engine disposes it.
+        _engine.Render(_block);
+        fixed (float* samples = _block)
+        {
+            for (int done = 0; done < _burst && Volatile.Read(ref _closing) == 0;)
+            {
+                int count = AAudioNative.Write(_stream, samples + (done * Format.Channels), _burst - done, TransferNanoseconds);
+                if (!Check(count))
+                {
+                    return;
+                }
+
+                done += count;
+                if (count == 0 && !Volatile.Read(ref _wanted))
+                {
+                    return; // a device that takes nothing must not hold up a pause
+                }
+            }
+        }
+    }
+
+    private unsafe void ReadBlock()
+    {
+        fixed (float* samples = _block)
+        {
+            int count = AAudioNative.Read(_stream, samples, _burst, TransferNanoseconds);
+            if (Check(count) && count > 0)
+            {
+                _engine.Capture(_block.AsSpan(0, count * Format.Channels));
+            }
+        }
+    }
+
+    // Looks at what a write or read returned: an error, or nothing moved from a disconnected stream, means the device is lost.
+    private bool Check(int result)
+    {
+        if (result > 0 || (result == 0 && AAudioNative.GetState(_stream) != AAudioNative.StateDisconnected))
+        {
+            return true;
+        }
+
+        OnError(result < 0 ? result : AAudioNative.ErrorDisconnected);
+        return false;
+    }
+
+    /// <summary>Reports the stream lost and stops the thread; the stream is not closed here. The engine disposes it.</summary>
+    internal void OnError(int error)
+    {
+        lock (_gate)
+        {
+            _wanted = false;
+        }
+
         if (Volatile.Read(ref _closing) == 0)
         {
             Lose(error == AAudioNative.ErrorDisconnected ? "AAudio device disconnected" : "AAudio stream error");
@@ -290,16 +441,6 @@ internal sealed class AAudioStream : IOpenDevice, IAAudioClient
             }
 
             state = next;
-        }
-    }
-
-    private void WaitForCallbackToLeave()
-    {
-        var wait = new SpinWait();
-        long deadline = AAudioNative.MonotonicNanoseconds() + s_waitNanoseconds;
-        while (Volatile.Read(ref _inCallback) != 0 && AAudioNative.MonotonicNanoseconds() < deadline)
-        {
-            wait.SpinOnce();
         }
     }
 }
