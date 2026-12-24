@@ -42,6 +42,8 @@ public sealed class Mp3FileWriter : IDisposable
     private readonly Mp3Encoder _enc;
     private readonly int _channels;
     private readonly IResampler? _resampler;
+    private readonly int _inputRate;
+    private long _resampledFrames; // given to the encoder before the resampler is flushed
     private readonly float[] _resampled;
     private readonly MemoryStream? _held;
     private readonly long _startPosition;
@@ -67,6 +69,7 @@ public sealed class Mp3FileWriter : IDisposable
         _leaveOpen = leaveOpen;
         _channels = settings.Channels;
         OutputSampleRate = outRate;
+        _inputRate = settings.InputSampleRate;
         if (outRate != settings.InputSampleRate)
         {
             _resampler = AudioResampler.Create(settings.InputSampleRate, outRate, _channels, settings.ResamplerQuality);
@@ -122,6 +125,7 @@ public sealed class Mp3FileWriter : IDisposable
                 {
                     _resampler.Process(block, _resampled, out int used, out int produced);
                     if (produced > 0) Push(_resampled.AsSpan(0, produced * _channels));
+                    _resampledFrames += produced;
                     block = block.Slice(used * _channels);
                     if (used == 0 && produced == 0) break;
                 }
@@ -154,8 +158,18 @@ public sealed class Mp3FileWriter : IDisposable
         _finished = true;
         if (_resampler is not null)
         {
+            // As many samples as the input lasts, rounded: the resampler's tail can run one past that.
+            long left = (long)Math.Round(_inputFrames * ((double)OutputSampleRate / _inputRate), MidpointRounding.AwayFromZero) - _resampledFrames;
             int n;
-            while ((n = _resampler.Flush(_resampled)) > 0) Push(_resampled.AsSpan(0, n * _channels));
+            while ((n = _resampler.Flush(_resampled)) > 0)
+            {
+                int take = (int)Math.Clamp(left, 0, n);
+                Push(_resampled.AsSpan(0, take * _channels));
+                left -= take;
+            }
+            // Rounding in the resampler's position can also leave a very long input a sample short.
+            Array.Clear(_resampled);
+            for (; left > 0; left--) Push(_resampled.AsSpan(0, _channels));
         }
         _enc.Finish();
         Drain();

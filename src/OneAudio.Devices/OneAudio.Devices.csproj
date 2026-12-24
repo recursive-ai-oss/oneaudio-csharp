@@ -6,7 +6,7 @@
     <Version Condition="'$(Version)' == ''">1.11.0</Version>
     <!-- Pack fails if the public API breaks against the last published release. -->
     <EnablePackageValidation>true</EnablePackageValidation>
-    <PackageValidationBaselineVersion>1.9.1</PackageValidationBaselineVersion>
+    <PackageValidationBaselineVersion>1.11.0</PackageValidationBaselineVersion>
     <IsAotCompatible>true</IsAotCompatible>
     <IsTrimmable>true</IsTrimmable>
     <Description>Audio playback and capture for RecursiveAI.OneAudio on Windows, macOS, Linux, iOS and Android over WASAPI, Core Audio, ALSA and AAudio, through the operating system's own libraries with no other dependencies.</Description>

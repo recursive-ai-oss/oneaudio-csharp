@@ -58,6 +58,7 @@ public sealed class OpusFileWriter : IDisposable
     private readonly int _preSkip;
     private readonly IResampler? _resampler;
     private readonly float[] _resampled;
+    private readonly int _inputRate;
     private readonly float[] _stage;
     private readonly float[] _reorderBuf;
     private readonly int[] _toVorbis;
@@ -70,6 +71,7 @@ public sealed class OpusFileWriter : IDisposable
     private int _staged;
     private long _pageGranule;       // granule position at the end of the last packet put on the current page
     private long _pageStartGranule;
+    private long _inputFrames;       // at the input rate
     private long _samplesIn48;       // valid samples at 48 kHz fed to the encoder, including resampled ones
     private long _packetsGranule;    // granules covered by packets encoded so far
     private uint _pageSeq;
@@ -112,6 +114,7 @@ public sealed class OpusFileWriter : IDisposable
         _stage = new float[_frameSize * _channels];
         _toVorbis = BuildOrder(_channels);
         _reorderBuf = new float[4096 * _channels];
+        _inputRate = settings.InputSampleRate;
         if (settings.InputSampleRate != 48000)
         {
             _resampler = AudioResampler.Create(settings.InputSampleRate, 48000, _channels, settings.ResamplerQuality);
@@ -212,6 +215,7 @@ public sealed class OpusFileWriter : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_finished) throw new InvalidOperationException("The file is already finished.");
         if (pcm.Length % _channels != 0) throw new ArgumentException("pcm must hold whole frames.", nameof(pcm));
+        _inputFrames += pcm.Length / _channels;
         int blockFrames = _reorderBuf.Length / _channels;
         while (!pcm.IsEmpty)
         {
@@ -280,11 +284,18 @@ public sealed class OpusFileWriter : IDisposable
         _finished = true;
         if (_resampler is not null)
         {
+            // The resampler's tail can run a sample past the input's length: keep that length, rounded to whole samples.
+            long left = (long)Math.Round(_inputFrames * (48000.0 / _inputRate), MidpointRounding.AwayFromZero) - _samplesIn48;
             int n;
             while ((n = _resampler.Flush(_resampled)) > 0)
             {
-                Push(_resampled.AsSpan(0, n * _channels));
+                int take = (int)Math.Clamp(left, 0, n);
+                Push(_resampled.AsSpan(0, take * _channels));
+                left -= take;
             }
+            // Rounding in the resampler's position can also leave a very long input a sample short.
+            Array.Clear(_resampled);
+            for (; left > 0; left--) Push(_resampled.AsSpan(0, _channels));
         }
         // Zero padding completes the last packet and pushes out the encoder's look-ahead; the end granule trims it.
         long needed = _preSkip + _samplesIn48;

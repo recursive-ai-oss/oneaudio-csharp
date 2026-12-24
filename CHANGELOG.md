@@ -5,6 +5,11 @@ versions follow [Semantic Versioning](https://semver.org/) once 1.0.0 is release
 
 ## [Unreleased]
 
+### Fixed
+
+- **Opus and MP3 files written from input that had to be resampled** could be one sample longer than the input: 132,300 frames
+  at 44.1 kHz made an Opus file of 144,001 samples. They now hold the input's length at the output rate, rounded.
+
 ## [1.11.0] - 2026-12-24
 
 ### Added
