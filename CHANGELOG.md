@@ -5,6 +5,8 @@ versions follow [Semantic Versioning](https://semver.org/) once 1.0.0 is release
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-12-24
+
 ### Added
 
 - **`AudioOutputDevice.Discard()`** throws away audio queued on the device and not yet heard, for an immediate seek. `FramesPlayed`
