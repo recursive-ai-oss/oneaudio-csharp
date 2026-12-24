@@ -1,3 +1,5 @@
+using System.Numerics;
+
 namespace OneAudio.Vorbis;
 
 /// <summary>Per-channel scratch for floor decode, allocated once per decoder.</summary>
@@ -342,33 +344,56 @@ internal sealed class VorbisFloor0 : VorbisFloor
         var cosC = ch.Cos;
         for (int j = 0; j < order; j++) cosC[j] = Math.Cos(ch.Coefficients[j]);
         double ampScale = (double)ch.Amplitude * _amplitudeOffset / (Math.Pow(2, _amplitudeBits) - 1);
+        // The map gives runs of equal frequencies, and each run costs a product over the whole filter. A file can ask
+        // for thousands of runs of a long filter in every packet, so several runs are worked at once, one per lane.
+        int lanes = Vector<double>.Count;
+        Span<double> cw = stackalloc double[lanes];
+        Span<int> runEnd = stackalloc int[lanes];
         int i = 0;
         while (i < n)
         {
-            int cond = map[i];
-            double omega = Math.PI * cond / _barkMapSize;
-            double cw = Math.Cos(omega);
-            double p, q;
+            int at = i;
+            for (int lane = 0; lane < lanes; lane++)
+            {
+                if (at < n)
+                {
+                    int cond = map[at];
+                    cw[lane] = Math.Cos(Math.PI * cond / _barkMapSize);
+                    while (at < n && map[at] == cond) at++;
+                }
+                runEnd[lane] = at;
+            }
+
+            var w = new Vector<double>(cw);
+            var one = Vector<double>.One;
+            var four = new Vector<double>(4);
+            Vector<double> p, q;
             if ((order & 1) != 0)
             {
-                p = 1 - cw * cw;
-                for (int j = 0; j <= (order - 3) / 2; j++) { double t = cosC[2 * j + 1] - cw; p *= 4 * t * t; }
-                q = 0.25;
-                for (int j = 0; j <= (order - 1) / 2; j++) { double t = cosC[2 * j] - cw; q *= 4 * t * t; }
+                p = one - w * w;
+                for (int j = 0; j <= (order - 3) / 2; j++) { var t = new Vector<double>(cosC[2 * j + 1]) - w; p *= four * t * t; }
+                q = new Vector<double>(0.25);
+                for (int j = 0; j <= (order - 1) / 2; j++) { var t = new Vector<double>(cosC[2 * j]) - w; q *= four * t * t; }
             }
             else
             {
-                p = (1 - cw) / 2;
-                q = (1 + cw) / 2;
+                var half = new Vector<double>(0.5);
+                p = (one - w) * half;
+                q = (one + w) * half;
                 for (int j = 0; j <= (order - 2) / 2; j++)
                 {
-                    double tp = cosC[2 * j + 1] - cw; p *= 4 * tp * tp;
-                    double tq = cosC[2 * j] - cw; q *= 4 * tq * tq;
+                    var tp = new Vector<double>(cosC[2 * j + 1]) - w; p *= four * tp * tp;
+                    var tq = new Vector<double>(cosC[2 * j]) - w; q *= four * tq * tq;
                 }
             }
-            float value = (float)Math.Exp(0.11512925 * (ampScale / Math.Sqrt(p + q) - _amplitudeOffset));
-            output[i++] = value;
-            while (i < n && map[i] == cond) output[i++] = value;
+
+            var sum = p + q;
+            for (int lane = 0; lane < lanes && i < n; lane++)
+            {
+                float value = (float)Math.Exp(0.11512925 * (ampScale / Math.Sqrt(sum[lane]) - _amplitudeOffset));
+                output[i..runEnd[lane]].Fill(value);
+                i = runEnd[lane];
+            }
         }
     }
 }

@@ -239,6 +239,8 @@ public sealed class VorbisDecoder : IAudioDecoder
     /// <inheritdoc />
     public AudioFormat Format => _format;
 
+    internal long Transforms => _synth.Transforms;
+
     /// <inheritdoc />
     public long LengthFrames => _length;
 
@@ -379,7 +381,13 @@ public sealed class VorbisDecoder : IAudioDecoder
                 if (_silence > 0) return true;
                 continue;
             }
-            if (_synth.Decode(p.Data) && Emit(p)) return true;
+            if (!_synth.TryGetOutputLength(p.Data, out int frames)) continue;
+            if (Emit(p, frames))
+            {
+                _synth.Decode(p.Data);
+                return true;
+            }
+            _synth.Skip(p.Data);
         }
     }
 
@@ -409,14 +417,13 @@ public sealed class VorbisDecoder : IAudioDecoder
         _skipFrames -= skip;
         _silence = missing - skip;
         _synth.Reset();
-        _synth.Decode(packet);
+        _synth.Skip(packet);
         return true;
     }
 
     /// <summary>Applies the stream clock and the trims to the block just synthesised. False when nothing is left of it.</summary>
-    private bool Emit(PacketView p)
+    private bool Emit(PacketView p, int outLen)
     {
-        int outLen = _synth.OutLength;
         int front = 0;
         _gpos += outLen;
         long end = p.EndFrame;
@@ -551,12 +558,16 @@ public sealed class VorbisDecoder : IAudioDecoder
             long next = p.EndFrame >= 0 ? p.EndFrame : _countPosition + (_countBlock == 0 ? 0 : _countBlock / 4 + n / 4);
             if (next > _countTarget)
             {
-                if (_previousLength > 0) _synth.Decode(_previous.AsSpan(0, _previousLength));
+                if (_previousLength > 0) _synth.Skip(_previous.AsSpan(0, _previousLength));
                 _gpos = _countPosition;
                 _anchored = _countPosition > 0;
                 _skipFrames = _countTarget - _countPosition;
                 _countTarget = -1;
-                if (_synth.Decode(p.Data)) Emit(p);
+                if (_synth.TryGetOutputLength(p.Data, out int frames))
+                {
+                    if (Emit(p, frames)) _synth.Decode(p.Data);
+                    else _synth.Skip(p.Data);
+                }
                 return true;
             }
             _countPosition = next;

@@ -1,3 +1,5 @@
+using System.Numerics;
+
 namespace OneAudio.Vorbis;
 
 /// <summary>
@@ -23,6 +25,12 @@ internal sealed class VorbisSynthesizer
     private readonly float[][] _interleaved;
     private readonly bool[] _skipOne = [false];
     private int _prevN;
+    private byte[] _skipped = [];   // the last skipped packet, while its overlap has not been computed
+    private int _skippedLength = -1;
+    private readonly bool[] _silent; // the channel's spectrum is all zero
+
+    /// <summary>Inverse transforms computed: the measure of work tests hold decoding to.</summary>
+    internal long Transforms { get; private set; }
 
     /// <summary>Decoded planar output of the last packet: <see cref="OutLength"/> valid frames per channel, in stream channel order.</summary>
     public float[][] Pcm { get; }
@@ -53,6 +61,7 @@ internal sealed class VorbisSynthesizer
         _floorUsed = new bool[_ch];
         _noResidue = new bool[_ch];
         _skip = new bool[_ch];
+        _silent = new bool[_ch];
         _bundle = new float[_ch][];
         _interleaved = [new float[half * _ch]];
     }
@@ -70,7 +79,8 @@ internal sealed class VorbisSynthesizer
     /// </summary>
     public VorbisSynthesizer For(VorbisSetup setup)
     {
-        if (setup.Channels != _ch || setup.BlockSize0 != _s.BlockSize0 || setup.BlockSize1 != _s.BlockSize1) return new VorbisSynthesizer(setup);
+        if (setup.Channels != _ch || setup.BlockSize0 != _s.BlockSize0 || setup.BlockSize1 != _s.BlockSize1)
+            return new VorbisSynthesizer(setup) { Transforms = Transforms };
         _s = setup;
         Reset();
         return this;
@@ -80,6 +90,7 @@ internal sealed class VorbisSynthesizer
     public void Reset()
     {
         _prevN = 0;
+        _skippedLength = -1;
         OutLength = 0;
     }
 
@@ -109,25 +120,105 @@ internal sealed class VorbisSynthesizer
     }
 
     /// <summary>
-    /// Decodes one audio packet. Returns false when the packet is not decodable audio (a header-type packet, a
-    /// reserved mode, or a packet that ends before its mode and window flags); such a packet changes nothing.
+    /// Reads a packet's mode and window flags and gives the frames of finished audio decoding it would produce (0 for the
+    /// first packet after a reset). Returns false when the packet is not decodable audio (a header-type packet, a reserved
+    /// mode, or a packet that ends before its mode and window flags); such a packet changes nothing.
     /// </summary>
-    public bool Decode(ReadOnlySpan<byte> packet)
+    public bool TryGetOutputLength(ReadOnlySpan<byte> packet, out int frames)
     {
         var r = new VorbisBitReader(packet);
+        frames = 0;
+        if (!TryReadMode(ref r, out var md, out _, out _)) return false;
+        frames = _prevN == 0 ? 0 : _prevN / 4 + _s.BlockSizeOf(md) / 4;
+        return true;
+    }
+
+    /// <summary>
+    /// Takes a packet whose output is not wanted. All a later packet needs of it is its block size and its second half, so
+    /// nothing is computed now: the packet is kept and decoded only if the next one wanted follows it directly.
+    /// </summary>
+    public void Skip(ReadOnlySpan<byte> packet)
+    {
+        var r = new VorbisBitReader(packet);
+        if (!TryReadMode(ref r, out var md, out _, out _)) return;
+        if (_skipped.Length < packet.Length) _skipped = new byte[Math.Max(packet.Length, 2 * _skipped.Length)];
+        packet.CopyTo(_skipped);
+        _skippedLength = packet.Length;
+        _prevN = _s.BlockSizeOf(md);
+        OutLength = 0;
+    }
+
+    /// <summary>Decodes one audio packet. Returns false as <see cref="TryGetOutputLength"/> does.</summary>
+    public bool Decode(ReadOnlySpan<byte> packet)
+    {
+        if (!TryGetOutputLength(packet, out _)) return false;
+        if (_skippedLength >= 0)
+        {
+            // Only its second half is used, so its own output may be computed over whatever is there.
+            int length = _skippedLength;
+            _skippedLength = -1;
+            Synthesize(_skipped.AsSpan(0, length));
+        }
+        Synthesize(packet);
+        return true;
+    }
+
+    private bool TryReadMode(ref VorbisBitReader r, out VorbisMode md, out bool prevFlag, out bool nextFlag)
+    {
+        md = default!;
+        prevFlag = nextFlag = true;
         if (r.ReadBit()) return false;
         var modes = _s.Modes;
         int mode = (int)r.Read(VorbisCodebook.ILog(modes.Length - 1));
         if (r.EndOfPacket || mode >= modes.Length) return false;
-        var md = modes[mode];
-        int n = _s.BlockSizeOf(md);
-        bool prevFlag = true, nextFlag = true;
+        md = modes[mode];
         if (md.LongBlock)
         {
             prevFlag = r.ReadBit();
             nextFlag = r.ReadBit();
         }
-        if (r.EndOfPacket) return false;
+        return !r.EndOfPacket;
+    }
+
+    /// <summary>Square polar to Cartesian, section 4.3.5.</summary>
+    private static void Uncouple(Span<float> magnitude, Span<float> angle)
+    {
+        int i = 0;
+        if (Vector.IsHardwareAccelerated)
+        {
+            for (; i <= magnitude.Length - Vector<float>.Count; i += Vector<float>.Count)
+            {
+                var m = new Vector<float>(magnitude[i..]);
+                var a = new Vector<float>(angle[i..]);
+                var mPositive = Vector.GreaterThan(m, Vector<float>.Zero);
+                var aPositive = Vector.GreaterThan(a, Vector<float>.Zero);
+                var other = Vector.ConditionalSelect(mPositive, m - a, m + a);
+                var same = Vector.ConditionalSelect(mPositive, m + a, m - a);
+                Vector.ConditionalSelect(aPositive, m, same).CopyTo(magnitude[i..]);
+                Vector.ConditionalSelect(aPositive, other, m).CopyTo(angle[i..]);
+            }
+        }
+        for (; i < magnitude.Length; i++)
+        {
+            float m = magnitude[i], a = angle[i];
+            if (m > 0)
+            {
+                if (a > 0) angle[i] = m - a;
+                else { angle[i] = m; magnitude[i] = m + a; }
+            }
+            else
+            {
+                if (a > 0) angle[i] = m + a;
+                else { angle[i] = m; magnitude[i] = m - a; }
+            }
+        }
+    }
+
+    private void Synthesize(ReadOnlySpan<byte> packet)
+    {
+        var r = new VorbisBitReader(packet);
+        TryReadMode(ref r, out var md, out bool prevFlag, out bool nextFlag);
+        int n = _s.BlockSizeOf(md);
 
         int n2 = n / 2;
         int blockIndex = md.LongBlock ? 1 : 0;
@@ -182,33 +273,27 @@ internal sealed class VorbisSynthesizer
             }
 
             // Inverse channel coupling (section 4.3.5), last step first.
+            // A short packet can ask for much work on nothing, so what is all zero is left out from here on: coupling two
+            // empty channels changes nothing, and a channel with an empty spectrum is silent whatever its floor.
+            for (int i = 0; i < ch; i++) _silent[i] = _spec[i].AsSpan(0, n2).IndexOfAnyExcept(0f) < 0;
+
             for (int s = mapping.Magnitude.Length - 1; s >= 0; s--)
             {
-                var mv = _spec[mapping.Magnitude[s]];
-                var av = _spec[mapping.Angle[s]];
-                for (int i = 0; i < n2; i++)
-                {
-                    float M = mv[i], A = av[i];
-                    float newM, newA;
-                    if (M > 0)
-                    {
-                        if (A > 0) { newM = M; newA = M - A; }
-                        else { newA = M; newM = M + A; }
-                    }
-                    else
-                    {
-                        if (A > 0) { newM = M; newA = M + A; }
-                        else { newA = M; newM = M - A; }
-                    }
-                    mv[i] = newM;
-                    av[i] = newA;
-                }
+                int m = mapping.Magnitude[s], a = mapping.Angle[s];
+                if (_silent[m] && _silent[a]) continue;
+                _silent[m] = _silent[a] = false;
+                Uncouple(_spec[m].AsSpan(0, n2), _spec[a].AsSpan(0, n2));
             }
 
             // Dot product of floor and residue (section 4.3.6). A channel whose floor was unused stays silent.
             for (int i = 0; i < ch; i++)
             {
-                if (!_floorUsed[i]) { Array.Clear(_spec[i], 0, n2); continue; }
+                if (!_floorUsed[i] || _silent[i])
+                {
+                    Array.Clear(_spec[i], 0, n2);
+                    _floorUsed[i] = false;
+                    continue;
+                }
                 var fl = _floorBuf[i];
                 _s.Floors[mapping.SubmapFloor[mapping.Mux[i]]].Synthesize(_fc[i], blockIndex, fl.AsSpan(0, n2));
                 var sp = _spec[i];
@@ -230,7 +315,11 @@ internal sealed class VorbisSynthesizer
         for (int c = 0; c < ch; c++)
         {
             var y = _y;
-            if (_floorUsed[c]) mdct.Compute(_spec[c].AsSpan(0, n2), y.AsSpan(0, n));
+            if (_floorUsed[c])
+            {
+                mdct.Compute(_spec[c].AsSpan(0, n2), y.AsSpan(0, n));
+                Transforms++;
+            }
             else Array.Clear(y, 0, n);
             var lap = _lap[c];
             var pcm = Pcm[c];
@@ -249,6 +338,5 @@ internal sealed class VorbisSynthesizer
         }
         _prevN = n;
         OutLength = outLen;
-        return true;
     }
 }
