@@ -103,11 +103,17 @@ internal sealed class VorbisResidue
                         if (skip[j]) continue;
                         int temp = classBook.DecodeScalar(ref r);
                         if (temp < 0) return;
-                        for (int i = classWords - 1; i >= 0; i--)
+                        // One classification per digit of the word, the last partition's lowest. A class book may hold
+                        // words far longer than their value or the vector, so the leading zeros are cleared in one go and
+                        // digits for partitions past the end are not stored.
+                        var digits = cls.AsSpan(j * stride + pc, Math.Min(classWords, partsToRead - pc));
+                        int i = classWords - 1;
+                        for (; temp != 0 && _classifications > 1; i--)
                         {
-                            cls[j * stride + i + pc] = temp % _classifications;
+                            if (i < digits.Length) digits[i] = temp % _classifications;
                             temp /= _classifications;
                         }
+                        digits[..Math.Clamp(i + 1, 0, digits.Length)].Clear();
                     }
                 }
                 for (int i = 0; i < classWords && pc < partsToRead; i++, pc++)
