@@ -4,7 +4,7 @@ using OneAudio.Devices;
 
 // Runs the Android device backend in a shell on a phone or emulator: opens the default output the way an application does (no backend named),
 // plays a very quiet tone for several seconds, pauses and resumes it, and prints the device counters. Exits non-zero when a check fails.
-// Capture is tried only with --input (a shell process may lack the microphone permission, which is reported, not hidden).
+// --movie opens the stream as a film's sound instead of a game's. Capture is tried only with --input (a shell process may lack the microphone permission, which is reported, not hidden).
 
 static int Fail(string why)
 {
@@ -40,7 +40,8 @@ for (int i = 0; i < args.Length - 1; i++)
 
 Console.WriteLine($"android-smoke: arch={System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture} os={System.Runtime.InteropServices.RuntimeInformation.OSDescription} androidProcess={Environment.GetEnvironmentVariable("ANDROID_ROOT") is not null} tone={20 * Math.Log10(amplitude):F1} dBFS");
 var tone = new Tone(48_000, 2, amplitude);
-using (var output = AudioOutputDevice.Open(tone, new DeviceStreamOptions { MeasureRenderAllocations = true }))
+var purpose = args.Contains("--movie") ? AudioStreamPurpose.Movie : AudioStreamPurpose.Game;
+using (var output = AudioOutputDevice.Open(tone, new DeviceStreamOptions { MeasureRenderAllocations = true, Purpose = purpose }))
 {
     Console.WriteLine($"backend: {output.BackendName}");
     if (output.BackendName != "aaudio")
@@ -79,7 +80,9 @@ using (var output = AudioOutputDevice.Open(tone, new DeviceStreamOptions { Measu
         return Fail("steady-state counters " + steady);
     }
 
+    var call = Stopwatch.StartNew();
     output.Suspend();
+    Console.WriteLine($"pause took {call.Elapsed.TotalMilliseconds:F0} ms");
     Thread.Sleep(300);
     var held = output.Counters;
     Thread.Sleep(300);
@@ -93,6 +96,21 @@ using (var output = AudioOutputDevice.Open(tone, new DeviceStreamOptions { Measu
     if (!Until(() => output.Counters.FramesPlayed > held.FramesPlayed + 9_600))
     {
         return Fail("did not resume: " + output.Counters + " " + output.LastError);
+    }
+
+    // The position must run at the device's rate, and what a seek throws away must be gone at once.
+    Thread.Sleep(1000);
+    var from = output.Counters;
+    var run = Stopwatch.StartNew();
+    Thread.Sleep(2000);
+    double rate = (output.Counters.FramesPlayed - from.FramesPlayed) / run.Elapsed.TotalSeconds;
+    call.Restart();
+    bool discarded = output.Discard();
+    Console.WriteLine($"position ran at {rate:F0} frames a second; discard {discarded} took {call.Elapsed.TotalMilliseconds:F0} ms");
+    long at = output.Counters.FramesPlayed;
+    if (!Until(() => output.Counters.FramesPlayed > at + 9_600))
+    {
+        return Fail("did not play on after a discard: " + output.Counters);
     }
 
     var resumed = output.Counters;

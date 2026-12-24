@@ -5,6 +5,11 @@ versions follow [Semantic Versioning](https://semver.org/) once 1.0.0 is release
 
 ## [Unreleased]
 
+### Added
+
+- `DeviceStreamOptions.Purpose` (`AudioStreamPurpose`: `Game`, the default and the behaviour so far; `Music`; `Movie`). On
+  Android, `Music` and `Movie` mark the stream as media and leave out the low-latency path; other systems ignore it.
+
 ### Fixed
 
 - **Android on arm64: the program ended at the first sound** when .NET ran it with CoreCLR (a segmentation fault in the system's

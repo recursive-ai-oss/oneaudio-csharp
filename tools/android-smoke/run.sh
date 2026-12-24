@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds the Android smoke program with NativeAOT (linux-bionic), pushes it to a phone or emulator over adb and runs it in a shell there.
-#   tools/android-smoke/run.sh [--serial SERIAL] [--seconds N] [--input]
+#   tools/android-smoke/run.sh [--serial SERIAL] [--seconds N] [--input] [--movie]
 # Environment: ADB (path to adb, default `adb`), ANDROID_NDK (an NDK folder, needed to link), OUT (build output folder).
 # The program plays a tone at -34 dBFS; it prints the device counters and ends with "android-smoke: ok" (exit status 0) when the checks pass.
 # --input also tries to capture; a shell process may not hold the microphone permission, in which case the open failure is printed.
@@ -13,6 +13,7 @@ while [ $# -gt 0 ]; do
     --serial) serial=$2; shift 2;;
     --seconds) seconds=$2; shift 2;;
     --input) extra+=(--input); shift;;
+    --movie) extra+=(--movie); shift;;
     *) echo "unknown option $1" >&2; exit 2;;
   esac
 done

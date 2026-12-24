@@ -47,6 +47,22 @@ public enum DeviceBackendKind
     Custom,
 }
 
+/// <summary>
+/// What a stream's sound is for. Android routes, mixes and ducks sound by it, and it decides what the stream costs in power;
+/// other systems ignore it.
+/// </summary>
+public enum AudioStreamPurpose
+{
+    /// <summary>Game sound and effects: the game usage, at the lowest latency the device offers.</summary>
+    Game,
+
+    /// <summary>Music and other listening: the media usage, without the low-latency path.</summary>
+    Music,
+
+    /// <summary>The sound of a film or video: the media usage, without the low-latency path.</summary>
+    Movie,
+}
+
 /// <summary>The iOS audio-session category a stream asks for. Ignored on every other platform.</summary>
 public enum AppleSessionCategory
 {
@@ -169,6 +185,9 @@ public sealed record DeviceStreamOptions
 
     /// <summary>The iOS audio-session category. Default <see cref="AppleSessionCategory.Ambient"/>.</summary>
     public AppleSessionCategory AppleSession { get; init; } = AppleSessionCategory.Ambient;
+
+    /// <summary>What an output stream's sound is for. Default <see cref="AudioStreamPurpose.Game"/>.</summary>
+    public AudioStreamPurpose Purpose { get; init; }
 }
 
 /// <summary>Where a block sits in the stream, passed to render and capture callbacks.</summary>
