@@ -37,6 +37,8 @@ public sealed class Mp4PacketSource : IPacketSource
     private long _boxCount;
     private long _entryBudget;
     private uint _movieTimeScale;
+    private const long SharedBytes = 4 << 20;   // allowed beyond twice the file, for muxers that store a repeated sample once
+    private long _bytesRead, _readEnd;          // sample bytes read since the last seek, and where the furthest sample read ends
     private bool _fragmented;
     private string? _smpb;
 
@@ -153,6 +155,7 @@ public sealed class Mp4PacketSource : IPacketSource
         _buffer = new byte[_table.MaxSampleSize];
         _next = 0;
         _table.ResetCursor();
+        _bytesRead = _readEnd = 0;
     }
 
     /// <inheritdoc />
@@ -169,6 +172,12 @@ public sealed class Mp4PacketSource : IPacketSource
         uint size = _table.SizeOf(sample);
         if (_r.Length >= 0 && (offset > _r.Length || size > _r.Length - offset))
             throw new AudioFormatException("A sample lies beyond the end of the file (truncated).");
+        // Samples with bytes of their own add up to no more than the bytes up to where the furthest of them ends. Tables
+        // that point many samples at the same bytes would have a small file read without end.
+        _readEnd = Math.Max(_readEnd, offset + size);
+        _bytesRead += size;
+        if (_bytesRead > 2 * _readEnd + SharedBytes)
+            throw new AudioFormatException("The samples use the same bytes over and over.");
         _r.Seek(offset);
         _r.ReadExactly(_buffer.AsSpan(0, (int)size));
         _table.Advance(sample, offset);
@@ -197,12 +206,14 @@ public sealed class Mp4PacketSource : IPacketSource
         if (frame >= _track.LengthFrames)
         {
             _next = _table.SampleCount;
+            _bytesRead = _readEnd = 0;
             startFrame = _track.LengthFrames;
             return;
         }
         long ticks = TicksFromFrames(frame + _track.PrimingFrames, _track.SampleRate, _track.TimeScale);
         long sample = _table.SampleAt(ticks);
         _next = sample;
+        _bytesRead = _readEnd = 0;
         startFrame = sample >= _table.SampleCount
             ? _track.LengthFrames
             : FramesFromTicks(_table.TimeOf(sample, out _), _track.SampleRate, _track.TimeScale) - _track.PrimingFrames;

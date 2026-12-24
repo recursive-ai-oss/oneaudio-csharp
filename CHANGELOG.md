@@ -7,6 +7,8 @@ versions follow [Semantic Versioning](https://semver.org/) once 1.0.0 is release
 
 ### Fixed
 
+- **A crafted MP4 file whose sample table points many large samples at the same bytes** could be read many times over, in
+  1.11.0 and earlier. Reading it now fails with `AudioFormatException`.
 - **Seeking in a FLAC file could decode everything before the target** when the file does not state its length (some
   live captures) or its seek table has points far apart, taking seconds for a small file. Such seeks now search the file,
   and in Ogg FLAC the frames passed over are no longer decoded. In 1.11.0 and earlier.
