@@ -14,6 +14,8 @@ versions follow [Semantic Versioning](https://semver.org/) once 1.0.0 is release
 
 ### Fixed
 
+- **Ogg FLAC files with a picture or comment block larger than `MaxPacketBytes`** (4 MiB by default) were refused. They now play,
+  without it.
 - **Ogg Vorbis and Opus files with large embedded cover art** (a comment header over 1 MiB) were refused. They now play. Comments
   larger than `MaxMetadataBytes` are not read, so `VorbisDecoder.Comments` is empty for them, and a comment header larger than
   `MaxPacketBytes` is returned by `OggPacketSource` cut to that length.

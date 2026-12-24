@@ -258,9 +258,10 @@ public sealed class FlacDecoder : IAudioDecoder
         while (count < 0 || read < count)
         {
             if (!_packets!.TryReadPacket(out var p)) throw EndsInHeaders();
-            int type = CheckMetadataPacket(p.Data);
+            bool cut = _packets is OggPacketSource { PacketTruncated: true };
+            int type = CheckMetadataPacket(p.Data, cut);
             _limits.CheckContainerElements(++read);
-            if (readComments && type == 4 && !_haveComments && p.Data.Length - 4 <= _limits.MaxMetadataBytes) ParseVorbisComment(p.Data[4..]);
+            if (readComments && type == 4 && !cut && !_haveComments && p.Data.Length - 4 <= _limits.MaxMetadataBytes) ParseVorbisComment(p.Data[4..]);
             if (count < 0 && (p.Data[0] & 0x80) != 0) break;
         }
         return read;
@@ -269,10 +270,10 @@ public sealed class FlacDecoder : IAudioDecoder
     private static AudioFormatException EndsInHeaders() => new("Ogg FLAC stream ends inside its headers.");
 
     /// <summary>Validates a metadata block packet and returns its block type.</summary>
-    private static int CheckMetadataPacket(ReadOnlySpan<byte> d)
+    private static int CheckMetadataPacket(ReadOnlySpan<byte> d, bool cut = false)
     {
         if (d.Length < 4) throw new AudioFormatException("Truncated FLAC metadata packet.");
-        if (((d[1] << 16) | (d[2] << 8) | d[3]) != d.Length - 4) throw new AudioFormatException("FLAC metadata packet length mismatch.");
+        if (((d[1] << 16) | (d[2] << 8) | d[3]) != d.Length - 4 && !cut) throw new AudioFormatException("FLAC metadata packet length mismatch.");
         return d[0] & 0x7F;
     }
 
@@ -362,7 +363,7 @@ public sealed class FlacDecoder : IAudioDecoder
                 if (_ogg is null) return false;
                 throw EndsInHeaders();
             }
-            CheckMetadataPacket(p.Data);
+            CheckMetadataPacket(p.Data, _ogg is { PacketTruncated: true });
             if (_nextLinkHeaders > 0) _nextLinkHeaders--;
             else if ((p.Data[0] & 0x80) != 0) _nextLinkHeaders = 0;
         }

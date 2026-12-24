@@ -16,7 +16,7 @@ public readonly record struct OggLinkInfo(uint SerialNumber, CodecId Codec, long
 /// the same file (video, text) are skipped. Header packets are returned with <see cref="PacketView.IsHeader"/> set:
 /// three for Vorbis, <c>OpusHead</c> and <c>OpusTags</c> for Opus, and the first packet plus the number announced in it for FLAC.
 /// A Vorbis comment header or <c>OpusTags</c> longer than <see cref="AudioLimits.MaxPacketBytes"/> (large cover art) is returned
-/// cut to that length rather than refused.
+/// cut to that length rather than refused, and so is a FLAC picture or comment block.
 /// </para>
 /// <para>
 /// <b>EndFrame.</b> An Ogg page carries one granule position, which belongs to the last packet that finishes on that
@@ -534,7 +534,7 @@ public sealed class OggPacketSource : IPacketSource
     {
         if (_asmLen == 0) _asmCut = false;
         long needed = (long)_asmLen + piece.Length;
-        if (needed > _limits.MaxPacketBytes && (_asmCut || (!_audioSeen && IsCommentHeader(piece))))
+        if (needed > _limits.MaxPacketBytes && (_asmCut || IsFlacExtras(piece) || (!_audioSeen && IsCommentHeader(piece))))
         {
             // Comments, cover art among them, can be any size and no decoder needs them: keep what fits and drop the rest.
             _asmCut = true;
@@ -550,6 +550,14 @@ public sealed class OggPacketSource : IPacketSource
         }
         piece.CopyTo(_asm.AsSpan(_asmLen));
         _asmLen += piece.Length;
+    }
+
+    // Whether it is a FLAC picture or comment block among the headers, of any link: audio frames begin 0xFF, never like these.
+    private bool IsFlacExtras(ReadOnlySpan<byte> piece)
+    {
+        if (_codec.Name != "flac" || _flacHeadersLeft == 0 || (_asmLen == 0 && piece.IsEmpty)) return false;
+        int type = (_asmLen > 0 ? _asm[0] : piece[0]) & 0x7F;
+        return type is 4 or 6;
     }
 
     // Whether the packet made of what is assembled and the next piece of it begins like a Vorbis comment header or OpusTags.
