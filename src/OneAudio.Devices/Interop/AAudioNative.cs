@@ -32,6 +32,7 @@ internal static unsafe partial class AAudioNative
     public const int StateStarted = 4;
     public const int StatePausing = 5;
     public const int StatePaused = 6;
+    public const int StateFlushed = 8;
     public const int StateStopping = 9;
     public const int StateStopped = 10;
     public const int StateDisconnected = 13;
@@ -147,6 +148,9 @@ internal static unsafe partial class AAudioNative
 
     [LibraryImport(Lib, EntryPoint = "AAudioStream_requestPause")]
     public static partial int RequestPause(nint stream);
+
+    [LibraryImport(Lib, EntryPoint = "AAudioStream_requestFlush")]
+    public static partial int RequestFlush(nint stream);
 
     [LibraryImport(Lib, EntryPoint = "AAudioStream_requestStop")]
     public static partial int RequestStop(nint stream);

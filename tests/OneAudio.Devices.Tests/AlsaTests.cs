@@ -104,6 +104,27 @@ public class AlsaTests
     }
 
     [Fact]
+    public void DiscardKeepsTheDevicePlaying_AndCountsStayConsistent()
+    {
+        RequireAlsa();
+        using var output = AudioOutputDevice.Open(new ToneSource(Rate, 2, 0.1f), new DeviceStreamOptions { DeviceId = "null" }, new AlsaBackend());
+        output.Start();
+        Assert.True(Wait.Until(() => output.Counters.FramesPlayed > 5000));
+        for (int i = 0; i < 20; i++)
+        {
+            long before = output.Counters.FramesPlayed;
+            Assert.True(output.Discard());
+            var c = output.Counters;
+            Assert.InRange(c.FramesPlayed, before, c.FramesWritten);
+            Assert.True(Wait.Until(() => output.Counters.FramesPlayed > c.FramesPlayed + 1000), output.Counters.ToString());
+        }
+
+        output.Suspend();
+        Assert.True(output.Discard());
+        Assert.Equal(output.Counters.FramesWritten, output.Counters.FramesPlayed);
+    }
+
+    [Fact]
     public void SuspendDrainsTheDevice_AndResumeContinuesCounting()
     {
         RequireAlsa();

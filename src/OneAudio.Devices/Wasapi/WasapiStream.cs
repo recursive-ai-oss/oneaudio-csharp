@@ -18,6 +18,7 @@ internal sealed class WasapiStream : IOpenDevice
     private const int CommandStart = 1;
     private const int CommandPause = 2;
     private const int CommandQuit = 3;
+    private const int CommandDiscard = 4;
 
     private readonly nint _client;
     private readonly nint _render;
@@ -46,6 +47,9 @@ internal sealed class WasapiStream : IOpenDevice
     private bool _primed;
     private int _lost;
     private long _frames;
+    private long _written; // device thread: frames released into the buffer
+    private long _positionBase; // device thread: where the clock's zero is, after a reset
+    private long _discarded;
     private long _delivered;
     private int _queued;
     private bool _disposed;
@@ -134,6 +138,27 @@ internal sealed class WasapiStream : IOpenDevice
             {
                 _ = Post(CommandPause);
             }
+        }
+    }
+
+    public bool Discard(out long discardedFrames)
+    {
+        discardedFrames = 0;
+        lock (_control)
+        {
+            if (_disposed || Volatile.Read(ref _lost) != 0 || Thread.CurrentThread == _thread)
+            {
+                return false;
+            }
+
+            if (_thread is null)
+            {
+                return true; // never started: nothing is queued
+            }
+
+            bool ok = Post(CommandDiscard);
+            discardedFrames = ok ? _discarded : 0;
+            return ok;
         }
     }
 
@@ -230,6 +255,9 @@ internal sealed class WasapiStream : IOpenDevice
                 EndRunning();
                 _commandOk = true;
                 break;
+            case CommandDiscard:
+                _commandOk = DiscardQueued(out _discarded);
+                break;
             case CommandQuit:
                 EndRunning();
                 _commandOk = true;
@@ -293,6 +321,34 @@ internal sealed class WasapiStream : IOpenDevice
         PollPosition();
     }
 
+    /// <summary>
+    /// Stops the client, resets it, which empties its buffer and returns its clock to zero, and starts it again if it was
+    /// running. The position goes on from all that was written.
+    /// </summary>
+    internal bool DiscardQueued(out long discardedFrames)
+    {
+        discardedFrames = 0;
+        bool running = _running;
+        EndRunning();
+        bool reset = Volatile.Read(ref _lost) == 0 && WasapiNative.Reset(_client) >= 0;
+        if (reset && _output)
+        {
+            discardedFrames = Math.Max(0, _written - Volatile.Read(ref _frames));
+            _positionBase = _written;
+            Volatile.Write(ref _frames, _written);
+            Volatile.Write(ref _queued, 0);
+            _primed = false;
+        }
+
+        if (running && !BeginRunning(out string reason))
+        {
+            Volatile.Write(ref _lost, 1);
+            _engine.NotifyLost(reason);
+        }
+
+        return reset;
+    }
+
     /// <summary>One cycle after the buffer event: render (or capture) and read the position.</summary>
     internal void Step()
     {
@@ -338,7 +394,7 @@ internal sealed class WasapiStream : IOpenDevice
 
         if (WasapiNative.ClockGetPosition(_clock, out ulong position) >= 0)
         {
-            long frames = WasapiLogic.PositionToFrames(position, _clockFrequency, _sampleRate);
+            long frames = _positionBase + WasapiLogic.PositionToFrames(position, _clockFrequency, _sampleRate);
             if (frames > Volatile.Read(ref _frames))
             {
                 Volatile.Write(ref _frames, frames);
@@ -402,6 +458,7 @@ internal sealed class WasapiStream : IOpenDevice
             return Fail(r);
         }
 
+        _written += frames;
         Volatile.Write(ref _queued, _exclusive ? BufferFrames : padding + frames);
         return true;
     }

@@ -18,6 +18,40 @@ public class ManualDeviceTests
         return list;
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(44_100)]
+    public void Discard_CountsWhatWasQueuedAsPlayed_AndPlaybackGoesOn(int deviceRate)
+    {
+        var backend = new ManualBackend { LagFrames = 700, DeviceSampleRate = deviceRate };
+        using var output = AudioOutputDevice.Open(new ToneSource(Rate, 2, 0.5f), null, backend);
+        output.Start();
+        output.Advance(1000);
+        Assert.Equal(300, output.Counters.FramesPlayed);
+
+        Assert.True(output.Discard());
+        var c = output.Counters;
+        Assert.Equal((1000L, 1000L, 700L), (c.FramesWritten, c.FramesPlayed, c.DiscardedFrames));
+
+        output.Advance(100);
+        Assert.Equal(1000, output.Counters.FramesPlayed); // what follows the discard queues as before
+        output.Advance(900);
+        c = output.Counters;
+        Assert.Equal((2000L, 1300L, 700L), (c.FramesWritten, c.FramesPlayed, c.DiscardedFrames));
+    }
+
+    [Fact]
+    public void Discard_WhereTheBackendCannot_ReturnsFalseAndLeavesTheQueue()
+    {
+        var backend = new ManualBackend { LagFrames = 700, CanDiscard = false };
+        using var output = AudioOutputDevice.Open(new ToneSource(Rate, 2, 0.5f), null, backend);
+        output.Start();
+        output.Advance(1000);
+        Assert.False(output.Discard());
+        var c = output.Counters;
+        Assert.Equal((300L, 0L), (c.FramesPlayed, c.DiscardedFrames));
+    }
+
     [Fact]
     public void Output_IsBitEqualToDirectRender_AndCountersAgree()
     {

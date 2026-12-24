@@ -172,6 +172,28 @@ public sealed class AudioOutputDevice : IDisposable
     /// <summary>Starts the device again after <see cref="Suspend"/>.</summary>
     public void Resume() => _engine.Resume();
 
+    /// <summary>
+    /// Throws away audio already queued on the device and not yet heard, for example on a seek. A running device goes on
+    /// running and asks the source for more. The call returns when this is done, which takes up to about a period.
+    /// <para>
+    /// Counters stay consistent: <see cref="DeviceCounters.FramesPlayed"/> moves forward over the discarded frames, as if
+    /// they had played, so <see cref="DeviceCounters.FramesWritten"/> minus it is still what is queued;
+    /// <see cref="DeviceCounters.DiscardedFrames"/> counts them. <see cref="DeviceCounters.FramesRendered"/> does not go back:
+    /// the source is not asked for the discarded audio again.
+    /// </para>
+    /// <para>
+    /// ALSA drops its buffer (through a sound server, what the server has already mixed may still be heard). WASAPI stops,
+    /// resets and restarts the client. AAudio pauses, flushes and restarts the stream. CoreAudio cannot take back what it
+    /// was given, so nothing happens and false is returned.
+    /// </para>
+    /// Do not call this from the render callback.
+    /// </summary>
+    /// <returns>
+    /// True when nothing queued before the call is left to play, also when nothing was queued; false when the backend cannot
+    /// discard and the queued audio plays out as usual.
+    /// </returns>
+    public bool Discard() => _engine.Discard();
+
     /// <summary>Moves to another device, from <see cref="AudioDevices.List"/>; null returns to the system default (and following it). The old device closes first, so there is a short gap.</summary>
     /// <param name="deviceId">The device id, or null.</param>
     public void SelectDevice(string? deviceId) => _engine.Select(deviceId);

@@ -69,6 +69,8 @@ internal sealed class ClientState : FakeState
     public int PaddingHr;
     public int Starts;
     public int Stops;
+    public int Resets;
+    public int ResetHr;
     public int StartHr;
     public int InitShare = -1;
     public uint InitFlags;
@@ -179,6 +181,14 @@ internal static unsafe class FakeFunctions
     {
         FakeCom.State<ClientState>(self).Stops++;
         return 0;
+    }
+
+    [UnmanagedCallersOnly]
+    public static int Reset(nint self)
+    {
+        var s = FakeCom.State<ClientState>(self);
+        s.Resets++;
+        return s.ResetHr;
     }
 
     [UnmanagedCallersOnly]

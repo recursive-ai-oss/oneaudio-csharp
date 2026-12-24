@@ -109,6 +109,47 @@ internal sealed class AlsaStream : IOpenDevice
         Volatile.Write(ref _needPrepare, 1);
     }
 
+    public bool Discard(out long discardedFrames)
+    {
+        discardedFrames = 0;
+        if (Volatile.Read(ref _lost) != 0 || Thread.CurrentThread == _thread)
+        {
+            return false;
+        }
+
+        bool running = Interlocked.Exchange(ref _run, 0) != 0;
+        var wait = new SpinWait();
+        while (Volatile.Read(ref _busy) != 0)
+        {
+            wait.SpinOnce();
+        }
+
+        // The loop is parked, so this thread may use the handle.
+        bool dropped = false;
+        if (Volatile.Read(ref _lost) == 0)
+        {
+            Refresh();
+            long written = Volatile.Read(ref _written);
+            long queued = written - Volatile.Read(ref _played);
+            if (AlsaNative.Drop(_pcm) >= 0)
+            {
+                dropped = true;
+                discardedFrames = queued;
+                Volatile.Write(ref _played, written);
+                Volatile.Write(ref _queued, 0);
+                Volatile.Write(ref _needPrepare, 1);
+            }
+        }
+
+        if (running)
+        {
+            Volatile.Write(ref _run, 1);
+            _gate.Set();
+        }
+
+        return dropped;
+    }
+
     public void Dispose()
     {
         Interlocked.Exchange(ref _run, 0);

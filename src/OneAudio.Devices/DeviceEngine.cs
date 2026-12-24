@@ -48,6 +48,8 @@ internal sealed class DeviceEngine : IDeviceEngine, IDisposable
     private bool _started;
     private bool _everOpened;
     private bool _userSuspended;
+    private int _dropHeld;
+    private long _discardedFrames; // under _fold
     private bool _systemSuspended;
     private bool _gap; // a device was lost or missing since the last successful open
     private string? _currentId;
@@ -248,6 +250,11 @@ internal sealed class DeviceEngine : IDeviceEngine, IDisposable
         }
         else
         {
+            if (Interlocked.Exchange(ref _dropHeld, 0) != 0)
+            {
+                adapter.Reset();
+            }
+
             adapter.Fill(block);
         }
 
@@ -482,8 +489,10 @@ internal sealed class DeviceEngine : IDeviceEngine, IDisposable
         int bufferFrames = 0;
         int periodFrames = 0;
         double latency = 0;
+        long discarded;
         lock (_fold)
         {
+            discarded = _discardedFrames;
             FoldPlayed();
             played = Volatile.Read(ref _playedHint);
             var s = Volatile.Read(ref _stream);
@@ -517,7 +526,10 @@ internal sealed class DeviceEngine : IDeviceEngine, IDisposable
             Interlocked.Read(ref _allocBytes),
             Interlocked.Read(ref _eventsDropped),
             Interlocked.Read(ref _mutedFrames),
-            Interlocked.Read(ref _deviceUnderrunsBase) + Interlocked.Read(ref _streamDeviceUnderruns));
+            Interlocked.Read(ref _deviceUnderrunsBase) + Interlocked.Read(ref _streamDeviceUnderruns))
+        {
+            DiscardedFrames = discarded,
+        };
     }
 
     /// <summary>Reads the device position and takes the peaks of blocks it has finished. Call under <c>_fold</c>.</summary>
@@ -590,6 +602,39 @@ internal sealed class DeviceEngine : IDeviceEngine, IDisposable
             _userSuspended = true;
             _stream?.Pause();
             FoldLocked();
+        }
+    }
+
+    public bool Discard()
+    {
+        lock (_lifecycle)
+        {
+            ObjectDisposedException.ThrowIf(_disposed != 0, this);
+            var s = _stream;
+            if (s is null)
+            {
+                return true; // with no device open, nothing is queued
+            }
+
+            // Held across the drop, so that nothing reading the counters takes the dropped blocks' peaks as played.
+            lock (_fold)
+            {
+                FoldPlayed();
+
+                // Audio held for rate conversion is as old as what is queued; the next render drops it.
+                Volatile.Write(ref _dropHeld, 1);
+                if (!s.Discard(out long frames))
+                {
+                    Volatile.Write(ref _dropHeld, 0);
+                    return false;
+                }
+
+                _discardedFrames += frames;
+                _ = _peaks.Take(Math.Min(s.FramesPlayed, Volatile.Read(ref _streamWritten)));
+                FoldPlayed();
+            }
+
+            return true;
         }
     }
 
@@ -1123,6 +1168,16 @@ internal sealed class DeviceEngine : IDeviceEngine, IDisposable
             _channels = channels;
             _resampler = AudioResampler.Create(sourceRate, deviceRate, channels, ResamplerQuality.Polyphase);
             _input = new float[ChunkFrames * channels];
+        }
+
+        public void Reset()
+        {
+            _position = _length = 0;
+
+            // Flush empties the converter and resets it; what it gives back is thrown away with the rest.
+            while (_resampler.Flush(_input) > 0)
+            {
+            }
         }
 
         public void Fill(Span<float> output)

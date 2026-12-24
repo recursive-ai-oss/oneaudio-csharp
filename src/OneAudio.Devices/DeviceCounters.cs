@@ -101,4 +101,8 @@ public readonly record struct DeviceCounters(
     long RenderAllocatedBytes,
     long EventsDropped,
     long MutedFrames = 0,
-    long DeviceUnderruns = 0);
+    long DeviceUnderruns = 0)
+{
+    /// <summary>Frames written to a device and then thrown away by <see cref="AudioOutputDevice.Discard"/>; <see cref="FramesPlayed"/> includes them.</summary>
+    public long DiscardedFrames { get; init; }
+}

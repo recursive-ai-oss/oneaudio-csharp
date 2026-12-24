@@ -413,6 +413,8 @@ internal static unsafe partial class WasapiNative
 
     public static int Start(nint client) => ((delegate* unmanaged[Stdcall]<nint, int>)Table(client)[Slot.Start])(client);
 
+    public static int Reset(nint client) => ((delegate* unmanaged[Stdcall]<nint, int>)Table(client)[Slot.Reset])(client);
+
     public static int Stop(nint client) => ((delegate* unmanaged[Stdcall]<nint, int>)Table(client)[Slot.Stop])(client);
 
     public static int SetEventHandle(nint client, nint handle) =>

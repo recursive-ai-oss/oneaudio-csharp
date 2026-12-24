@@ -542,7 +542,8 @@ public unsafe class WasapiTests
                 Client,
                 (6, (nint)(delegate* unmanaged<nint, uint*, int>)&FakeFunctions.GetCurrentPadding),
                 (10, (nint)(delegate* unmanaged<nint, int>)&FakeFunctions.Start),
-                (11, (nint)(delegate* unmanaged<nint, int>)&FakeFunctions.Stop))).Pointer;
+                (11, (nint)(delegate* unmanaged<nint, int>)&FakeFunctions.Stop),
+                (12, (nint)(delegate* unmanaged<nint, int>)&FakeFunctions.Reset))).Pointer;
             nint render = direction == DeviceDirection.Output
                 ? Add(new FakeCom(
                     Render,
@@ -685,6 +686,33 @@ public unsafe class WasapiTests
         rig.Stream.EndRunning();
         Assert.Equal(48_000, rig.Stream.FramesPlayed); // read again when stopped
         Assert.Equal(1, rig.Client.Stops);
+    }
+
+    [Fact]
+    public void Discard_ResetsTheClient_AndThePositionGoesOnFromWhatWasWritten()
+    {
+        using var rig = new Rig(DeviceDirection.Output, exclusive: false, WasapiSampleKind.Float32, bufferFrames: 480);
+        Assert.True(rig.Stream.BeginRunning(out _)); // writes 480
+        rig.Clock.Position = 100_000; // 480 frames at 10 MHz
+        rig.Client.Padding = 100;
+        rig.Stream.Step(); // writes 380 more
+        rig.Client.Padding = 0;
+        rig.Clock.Position = 0; // as a reset clock reads
+
+        Assert.True(rig.Stream.DiscardQueued(out long discarded));
+        Assert.Equal(380, discarded);
+        Assert.Equal(1, rig.Client.Resets);
+        Assert.Equal(2, rig.Client.Starts);
+        rig.Stream.Step();
+        Assert.Equal(860, rig.Stream.FramesPlayed);
+        rig.Clock.Position = 100_000;
+        rig.Stream.Step();
+        Assert.Equal(1340, rig.Stream.FramesPlayed);
+
+        rig.Client.ResetHr = unchecked((int)0x88890005); // AUDCLNT_E_NOT_STOPPED
+        Assert.False(rig.Stream.DiscardQueued(out discarded));
+        Assert.Equal(0, discarded);
+        Assert.Equal(3, rig.Client.Starts); // and it runs on
     }
 
     [Fact]

@@ -26,6 +26,8 @@ internal sealed class AAudioStream : IOpenDevice, IAAudioClient
     private int _lost;
     private int _seenXruns;
     private long _played;
+    private long _flushed; // frames thrown away that the device's counter of frames read does not include
+    private bool _running;
 
     public AAudioStream(DeviceDirection direction, IDeviceEngine engine, AudioDeviceFormat format)
     {
@@ -72,6 +74,7 @@ internal sealed class AAudioStream : IOpenDevice, IAAudioClient
 
             long written = AAudioNative.GetFramesWritten(_stream);
             long read = AAudioNative.GetFramesRead(_stream);
+            read += Flushed(written, read);
             // Output: written by the program, not yet read by the device. Input: written by the device, not yet read by the program.
             return (int)Math.Clamp(written - read, 0, int.MaxValue);
         }
@@ -91,8 +94,10 @@ internal sealed class AAudioStream : IOpenDevice, IAAudioClient
             if (_direction == DeviceDirection.Output)
             {
                 long read = AAudioNative.GetFramesRead(_stream);
+                long flushed = Flushed(AAudioNative.GetFramesWritten(_stream), read);
+                read += flushed;
                 now = AAudioNative.GetTimestamp(_stream, AAudioNative.ClockMonotonic, out long position, out long time) == AAudioNative.Ok
-                    ? AAudioLogic.PlayedFrames(position, time, AAudioNative.MonotonicNanoseconds(), Format.SampleRate, read, previous)
+                    ? AAudioLogic.PlayedFrames(position + flushed, time, AAudioNative.MonotonicNanoseconds(), Format.SampleRate, read, previous)
                     : Math.Max(read, previous);
             }
             else
@@ -138,11 +143,60 @@ internal sealed class AAudioStream : IOpenDevice, IAAudioClient
             return false;
         }
 
+        _running = true;
         return true;
+    }
+
+    // Flushing may or may not advance the counter of frames read. Should it do so late, the sum would pass what was written.
+    private long Flushed(long written, long read)
+    {
+        long flushed = Volatile.Read(ref _flushed);
+        if (flushed > 0 && read + flushed > written)
+        {
+            Volatile.Write(ref _flushed, 0);
+            return 0;
+        }
+
+        return flushed;
+    }
+
+    public bool Discard(out long discardedFrames)
+    {
+        discardedFrames = 0;
+        if (_direction != DeviceDirection.Output || Volatile.Read(ref _lost) != 0 || Volatile.Read(ref _closing) != 0)
+        {
+            return false;
+        }
+
+        // AAudio flushes only a paused or stopped stream.
+        bool running = _running;
+        if (running)
+        {
+            Pause();
+        }
+
+        long played = FramesPlayed;
+        bool flushed = AAudioNative.RequestFlush(_stream) == AAudioNative.Ok;
+        if (flushed)
+        {
+            WaitUntilSettled(AAudioNative.StateFlushed);
+            long written = AAudioNative.GetFramesWritten(_stream);
+            Volatile.Write(ref _flushed, Math.Max(0, written - AAudioNative.GetFramesRead(_stream)));
+            discardedFrames = Math.Max(0, written - played);
+            Volatile.Write(ref _played, Math.Max(written, played));
+        }
+
+        if (running && !Start(out string reason))
+        {
+            Lose(reason);
+        }
+
+        return flushed;
     }
 
     public void Pause()
     {
+        _running = false;
         if (Volatile.Read(ref _lost) != 0 || Volatile.Read(ref _closing) != 0)
         {
             return;

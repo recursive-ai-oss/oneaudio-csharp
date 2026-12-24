@@ -117,6 +117,19 @@ public interface IOpenDevice : IDisposable
 
     /// <summary>Stops the callbacks but keeps the device open. When it returns no callback is running. May be started again.</summary>
     void Pause();
+
+    /// <summary>
+    /// Throws away the frames queued on the device and not yet played, and goes on running if it was running. On success
+    /// <see cref="FramesPlayed"/> has moved past them, so it stays comparable with the frames rendered for this stream.
+    /// The default does nothing and returns false, for a device that cannot take back what it was given.
+    /// </summary>
+    /// <param name="discardedFrames">The number of frames thrown away.</param>
+    /// <returns>False when the queued audio is still going to play.</returns>
+    bool Discard(out long discardedFrames)
+    {
+        discardedFrames = 0;
+        return false;
+    }
 }
 
 /// <summary>

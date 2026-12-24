@@ -66,6 +66,9 @@ public sealed class ManualBackend : IAudioDeviceBackend
     /// </summary>
     public int LagFrames { get; set; }
 
+    /// <summary>Whether its streams can discard what is queued, the <see cref="LagFrames"/>; false acts like a backend that cannot.</summary>
+    public bool CanDiscard { get; set; } = true;
+
     /// <summary>
     /// The sample rate the simulated devices run at; 0 (the default) means the rate each stream asks for. A different rate lets tests and hosts
     /// act out a device (a browser's audio context, say) that does not honour the request; the output device then converts if
@@ -359,6 +362,7 @@ public sealed class ManualBackend : IAudioDeviceBackend
         private readonly int _channels;
         private readonly float[] _scratch;
         private long _frames;
+        private long _dropped; // no frame before this one is still queued
         private int _running;
         private int _inside;
         private int _lost;
@@ -388,9 +392,31 @@ public sealed class ManualBackend : IAudioDeviceBackend
 
         public int BufferFrames { get; }
 
-        public long FramesPlayed => Math.Max(0, Volatile.Read(ref _frames) - _owner.LagFrames);
+        public long FramesPlayed => Math.Max(Volatile.Read(ref _dropped), Volatile.Read(ref _frames) - _owner.LagFrames);
 
-        public int QueuedFrames => Math.Min(_owner.LagFrames, BufferFrames);
+        public int QueuedFrames
+        {
+            get
+            {
+                long dropped = Volatile.Read(ref _dropped);
+                int lag = Math.Min(_owner.LagFrames, BufferFrames);
+                return dropped == 0 ? lag : (int)Math.Min(lag, Volatile.Read(ref _frames) - dropped);
+            }
+        }
+
+        public bool Discard(out long discardedFrames)
+        {
+            discardedFrames = 0;
+            if (!_owner.CanDiscard || Volatile.Read(ref _lost) != 0)
+            {
+                return false;
+            }
+
+            long frames = Volatile.Read(ref _frames);
+            discardedFrames = frames - FramesPlayed;
+            Volatile.Write(ref _dropped, frames);
+            return true;
+        }
 
         public string? Detail => "manual";
 

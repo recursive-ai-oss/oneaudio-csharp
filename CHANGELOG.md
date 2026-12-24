@@ -5,6 +5,13 @@ versions follow [Semantic Versioning](https://semver.org/) once 1.0.0 is release
 
 ## [Unreleased]
 
+### Added
+
+- **`AudioOutputDevice.Discard()`** throws away audio queued on the device and not yet heard, for an immediate seek. `FramesPlayed`
+  moves over the discarded frames and `DeviceCounters.DiscardedFrames` counts them. It works with ALSA, WASAPI and AAudio; with
+  CoreAudio it returns false and the queued audio plays out. `IOpenDevice.Discard` lets other backends support it, and
+  `ManualBackend.CanDiscard` acts as one that cannot.
+
 ### Fixed
 
 - **Ogg Vorbis and Opus files with large embedded cover art** (a comment header over 1 MiB) were refused. They now play. Comments
