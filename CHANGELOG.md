@@ -5,14 +5,19 @@ versions follow [Semantic Versioning](https://semver.org/) once 1.0.0 is release
 
 ## [Unreleased]
 
-### Fixed
+## [1.11.1] - 2026-12-24
+
+### Security
+
+Small crafted files could keep the library busy for seconds or minutes. Please update if you open files you do not control.
 
 - **Sound that a file cuts away was decoded in full**, in 1.11.0 and earlier, so that a small crafted file could cost
   much work and give out little or nothing: Opus links and tails cut by their positions, Vorbis packets that follow the
   end of their stream or lie beyond the position it ends at, AAC and MP3 cut by an edit list far longer than what it
   keeps, and FLAC frames a container cuts away whole.
-- **A crafted MP4 file whose sample table points many large samples at the same bytes** could be read many times over, in
-  1.11.0 and earlier. Reading it now fails with `AudioFormatException`.
+- **A crafted MP4 file whose sample table points many samples at the same bytes** could cost far more reading and decoding
+  than its size, in 1.11.0 and earlier. Such a file now fails with `AudioFormatException` once the samples read add up
+  to more than twice the part of the file they reach into, plus 64 KiB.
 - **Seeking in a FLAC file could take seconds for a small file**, in 1.11.0 and earlier: it decoded everything before
   the target when the file does not state its length (some live captures) or its seek table has points far apart, and
   tried every frame of a file full of damaged ones. A damaged frame now costs only the reading of it. Such seeks now
@@ -22,6 +27,9 @@ versions follow [Semantic Versioning](https://semver.org/) once 1.0.0 is release
   Both are now left out, and floor type 0 and channel coupling are faster. A file
   whose positions are right gives the same samples as before. In a seekable file whose positions stop advancing while its
   sound goes on, the sound past the last of them is no longer given out.
+
+### Fixed
+
 - **HE-AAC lost its high frequencies after a seek** in streams that do not begin with an SBR header, such as recordings
   cut out of a longer stream, and could keep the settings of another part of a stream that changes them. A seek now
   takes the header in force at the target from the access units before it.
