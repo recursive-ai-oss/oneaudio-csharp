@@ -113,6 +113,21 @@ using (var output = AudioOutputDevice.Open(tone, new DeviceStreamOptions { Measu
         return Fail("did not play on after a discard: " + output.Counters);
     }
 
+    // Seek after seek, the position must go on as soon as the new sound can be heard.
+    for (int i = 0; i < 6; i++)
+    {
+        Thread.Sleep(300);
+        output.Discard();
+        long after = output.Counters.FramesPlayed;
+        call.Restart();
+        bool moved = Until(() => output.Counters.FramesPlayed > after);
+        Console.WriteLine($"discard {i}: position moved after {call.Elapsed.TotalMilliseconds:F0} ms");
+        if (!moved || call.ElapsedMilliseconds > 300)
+        {
+            return Fail("the position stood still after a discard: " + output.Counters);
+        }
+    }
+
     var resumed = output.Counters;
     Console.WriteLine("resumed: " + resumed);
     if (resumed.Underruns != 0 || resumed.RenderAllocatedBytes != 0 || resumed.CallbackFaults != 0)

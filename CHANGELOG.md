@@ -16,6 +16,8 @@ versions follow [Semantic Versioning](https://semver.org/) once 1.0.0 is release
   audio library, at its first call into the library). The AAudio backend no longer gives AAudio any callback: a thread of its own
   writes and reads with AAudio's blocking calls, and a disconnect is learned from their results. The output buffer holds one block
   more than before, so latency is a few milliseconds higher.
+- **Android: after `Discard` the position stood still, longer with every one** (about a tenth of a second more each time),
+  where the device's timestamps leave out the frames thrown away.
 
 ## [1.11.1] - 2026-12-24
 
