@@ -376,6 +376,7 @@ public sealed class VorbisDecoder : IAudioDecoder
             }
             _limits.CheckPacketBytes(p.Data.Length);
             if (!_canSeek) _allowance.Read(p.Data.Length);
+            if (_ogg is { PacketFollowsEndOfStream: true }) continue;
             if (_ogg is { PacketFollowsGap: true } && _anchored && BridgeGap(p.Data))
             {
                 if (_silence > 0) return true;
@@ -433,6 +434,13 @@ public sealed class VorbisDecoder : IAudioDecoder
             // on the page that ends the stream is the end trim instead, as ScanOffset has it.
             _gpos = end;
             _anchored = true;
+        }
+        // Sound beyond both its page's position and the link's last one is not part of the stream: it is neither given out
+        // nor computed. The page that ends the stream is trimmed below.
+        if (_canSeek && _ogg!.StreamEndGranule < 0)
+        {
+            long last = Math.Max(_ogg.PageGranule, _ogg.LinkEndGranule);
+            if (_gpos > last) outLen -= (int)Math.Min(_gpos - last, outLen);
         }
         if (end >= 0)
         {

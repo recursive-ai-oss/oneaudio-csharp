@@ -47,6 +47,75 @@ public class VorbisDiscardedWorkTests
         Assert.Equal(2 * audio.Count, d.Transforms);
     }
 
+    // Positions that stay behind the sound, or stop being given, after the first audio page: a link that says it ends at
+    // frame 0 has nothing past it to hear.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void PagesBehindTheEndOfALinkAreNotSynthesised(long position)
+    {
+        var b = new VorbisStreamBuilder { Channels = 2 };
+        var pattern = b.BlockPattern(10);
+        var audio = b.AudioPackets(pattern);
+        List<byte[]> many = [.. Enumerable.Range(0, 30).SelectMany(_ => audio)];
+        long[] positions = [.. many.Select((_, i) => i < 5 ? 0 : position)];
+        var ogg = new OggBuilder();
+        AddLink(ogg, b, 1, many, positions, eos: false);
+        AddLink(ogg, b, 2, audio, b.Granules(pattern));
+
+        using var d = Open(ogg.ToArray());
+        float[] got = ReadAll(d);
+        Assert.Equal(b.Granules(pattern)[^1] * 2, got.Length);
+        Assert.Equal(d.LengthFrames * 2, got.Length);
+        Assert.Equal(2 * audio.Count, d.Transforms);
+    }
+
+    // RFC 3533 section 4: the page marked end-of-stream is the last of its stream.
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(1)]
+    public void PacketsAfterTheEndOfTheStreamAreNotSynthesised(long position)
+    {
+        var b = new VorbisStreamBuilder { Channels = 2 };
+        var audio = b.AudioPackets(b.BlockPattern(100));
+        var ogg = new OggBuilder();
+        AddLink(ogg, b, 1, [.. audio.Take(2)], [1, 1], packetsPerPage: 2);
+        uint sequence = 3; // after the identification page, the other headers' and the first of audio
+        byte[] file =
+        [
+            .. ogg.ToArray(),
+            .. audio.Skip(2).SelectMany(p => PageOf(p, sequence++, position)),
+            .. OggBuilder.Page(1, sequence, 0, 1 << 30, [], []),
+        ];
+
+        using var d = Open(file);
+        Assert.Equal(2, ReadAll(d).Length); // one frame, two channels
+        Assert.InRange(d.Transforms, 0, 4);
+    }
+
+    // A mark that the positions show to be wrong does not cut the stream short.
+    [Fact]
+    public void AStrayEndOfStreamMarkDoesNotEndTheSound()
+    {
+        var b = new VorbisStreamBuilder { Channels = 2 };
+        var pattern = b.BlockPattern(100);
+        var audio = b.AudioPackets(pattern);
+        long[] granules = b.Granules(pattern);
+        var ogg = new OggBuilder();
+        AddLink(ogg, b, 1, [.. audio.Take(2)], [.. granules.Take(2)], packetsPerPage: 2);
+        uint sequence = 3;
+        byte[] file = [.. ogg.ToArray(), .. audio.Skip(2).SelectMany((p, i) => PageOf(p, sequence++, granules[i + 2]))];
+
+        using var d = Open(file);
+        Assert.Equal(granules[^1] * 2, ReadAll(d).Length);
+    }
+
+    private static byte[] PageOf(byte[] packet, uint sequence, long position)
+    {
+        byte[] lacing = [.. Enumerable.Repeat((byte)255, packet.Length / 255), (byte)(packet.Length % 255)];
+        return OggBuilder.Page(1, sequence, 0, position, lacing, packet);
+    }
+
     // The packets whose output is dropped are left undecoded, all but the one the first wanted packet overlaps.
     [Theory]
     [InlineData(1)]

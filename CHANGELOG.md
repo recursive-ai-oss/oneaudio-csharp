@@ -7,15 +7,16 @@ versions follow [Semantic Versioning](https://semver.org/) once 1.0.0 is release
 
 ### Fixed
 
-- **Sound that a file cuts away was decoded in full**, in 1.11.0 and earlier, so that a small crafted file could cost much
-  work and give out little or nothing: Opus links and tails cut by their positions, AAC and MP3 cut by an edit list far
-  longer than what it keeps, and FLAC frames a container cuts away whole.
+- **Sound that a file cuts away was decoded in full**, in 1.11.0 and earlier, so that a small crafted file could cost
+  much work and give out little or nothing: Opus links and tails cut by their positions, Vorbis packets that follow the
+  end of their stream or lie beyond the position it ends at, AAC and MP3 cut by an edit list far longer than what it
+  keeps, and FLAC frames a container cuts away whole.
 - **A crafted MP4 file whose sample table points many large samples at the same bytes** could be read many times over, in
   1.11.0 and earlier. Reading it now fails with `AudioFormatException`.
-- **Seeking in a FLAC file could take seconds for a small file**, in 1.11.0 and earlier: it decoded everything before the
-  target when the file does not state its length (some live captures) or its seek table has points far apart, and tried
-  every frame of a file full of damaged ones. Such seeks now search the file, give up a search that keeps failing, and in
-  Ogg FLAC no longer decode the frames passed over.
+- **Seeking in a FLAC file could take seconds for a small file**, in 1.11.0 and earlier: it decoded everything before
+  the target when the file does not state its length (some live captures) or its seek table has points far apart, and
+  tried every frame of a file full of damaged ones. A damaged frame now costs only the reading of it. Such seeks now
+  search the file, give up a search that keeps failing, and in Ogg FLAC no longer decode the frames passed over.
 - **A small Ogg Vorbis file could keep the decoder busy for a long time** (tens of seconds for a few kilobytes), in 1.11.0
   and earlier: it decoded in full the sound that the file's positions cut away, and worked out spectra that were empty.
   Both are now left out, and floor type 0 and channel coupling are faster. The samples are the same as before.

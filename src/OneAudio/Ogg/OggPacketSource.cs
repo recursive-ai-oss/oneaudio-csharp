@@ -70,6 +70,7 @@ public sealed class OggPacketSource : IPacketSource
     private readonly List<Link> _links = [];
 
     private CodecId _codec;
+    private long _endedAt = -1;   // the position of the end-of-stream page passed, -1 before one
     private bool _haveSerial;
     private uint _serial;
     private int _curLink = -1;
@@ -176,6 +177,13 @@ public sealed class OggPacketSource : IPacketSource
 
     // The end position of the page of the most recently returned packet when that page ends its stream, else -1.
     internal long StreamEndGranule => _pgEos ? _pgGranule : -1;
+
+    // The position the current link's last page states, 0 when none does. Only known for a seekable stream.
+    internal long LinkEndGranule => _links[CurrentLink].Length;
+
+    // The packet most recently returned lies on a page after the one marked end-of-stream (RFC 3533 section 4: there is none)
+    // and goes no further than it. A page that does go further is taken to mean the mark was wrong.
+    internal bool PacketFollowsEndOfStream => _endedAt >= 0 && _pgGranule <= _endedAt;
 
     /// <summary>
     /// True when pages were lost (missing or failing their checksum) between the audio packet most recently returned and the
@@ -393,6 +401,8 @@ public sealed class OggPacketSource : IPacketSource
         _dropLeading = false;
         _skipPackets = 0;
         _packetIndexInLink = 0;
+        _pgEos = false;
+        _endedAt = -1;
         _flacHeadersLeft = 0;
         _dropRestOfPage = false;
         _ended = false;
@@ -433,6 +443,8 @@ public sealed class OggPacketSource : IPacketSource
         _lastCompleteSeg = -1;
         for (int i = 0; i < lacing.Length; i++)
             if (lacing[i] < 255) _lastCompleteSeg = i;
+        if (pg.IsBos) _endedAt = -1;
+        else if (_pgEos && _endedAt < 0) _endedAt = Math.Max(_pgGranule, 0);
         _pgGranule = pg.Granule;
         _pgEos = pg.IsEos;
         _pgEnd = pg.Offset + pg.Size;

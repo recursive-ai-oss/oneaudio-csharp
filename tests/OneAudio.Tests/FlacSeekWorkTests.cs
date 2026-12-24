@@ -41,6 +41,45 @@ public class FlacSeekWorkTests
         Assert.Equal(all.AsSpan((int)target, n), got.AsSpan(0, n));
     }
 
+    // Every frame after the first fails its checksum: reading stops there, and each search tries a number of them.
+    [Fact]
+    public void DamagedFramesAreNotPredicted()
+    {
+        using var encoder = new FlacPacketEncoder(new AudioFormat(8000, 1), new FlacEncoderSettings { BlockSize = Block });
+        var samples = new int[Block];
+        var file = new MemoryStream();
+        file.Write("fLaC"u8);
+        file.Write(encoder.GetStreamInfoBlock());
+        for (int i = 0; i < 200; i++)
+        {
+            for (int s = 0; s < Block; s++) samples[s] = (int)(20000 * Math.Sin(0.07 * (i * Block + s)));
+            encoder.WriteInteger(samples);
+            while (encoder.TryReadPacket(out var packet))
+            {
+                byte[] frame = packet.Data.ToArray();
+                if (packet.Index > 0) frame[^1] ^= 1;
+                file.Write(frame);
+            }
+        }
+
+        using var d = FlacFixtures.Open(file.ToArray());
+        var buffer = new int[500];
+        Assert.Throws<AudioFormatException>(() => { while (d.ReadInteger(buffer) > 0) { } });
+        foreach (long target in new long[] { 50 * Block, 190 * Block, 10 })
+        {
+            try
+            {
+                d.Seek(target);
+                d.ReadInteger(buffer);
+            }
+            catch (AudioFormatException) { }
+        }
+
+        Assert.True(d.FramesFailed > 20);
+        // One subframe a frame, and only for the good one, each time it is read.
+        Assert.InRange(d.SubframesPredicted, 1, d.FramesDecoded);
+    }
+
     // The identification header, then one packet a frame; all after the first <paramref name="kept"/> are cut away whole.
     private sealed class CutAway(List<byte[]> packets, int kept, int cut = Block) : IPacketSource
     {

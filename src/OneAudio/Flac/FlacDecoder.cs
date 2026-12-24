@@ -167,6 +167,9 @@ public sealed class FlacDecoder : IAudioDecoder
     /// <summary>Frames decoded, searches included: the measure of work tests hold seeking to.</summary>
     internal long FramesDecoded => _fd.Decoded;
 
+    /// <summary>Subframes whose prediction has been run, the dear part of decoding them.</summary>
+    internal long SubframesPredicted => _fd.Predicted;
+
     /// <inheritdoc />
     public bool CanSeek => _packets is not null ? _packets.CanSeek : _stream!.CanSeek;
 
