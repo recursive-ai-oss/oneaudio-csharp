@@ -92,6 +92,7 @@ public sealed class VorbisDecoder : IAudioDecoder
     private int _outPos;
     private int _outLen;
     private long _skipFrames;
+    private long _statedEnd = long.MinValue; // the last position the link has stated so far
     private long _gpos;
     private long _pos;
     private long _silence;             // frames of silence still to deliver in place of lost pages
@@ -210,6 +211,7 @@ public sealed class VorbisDecoder : IAudioDecoder
     {
         long off = _canSeek && link < _linkOffset.Length ? _linkOffset[link] : 0;
         _gpos = off;
+        _statedEnd = long.MinValue;
         _anchored = _canSeek;
         _skipFrames = Math.Max(0, -off);
         _filled = 0;
@@ -444,11 +446,13 @@ public sealed class VorbisDecoder : IAudioDecoder
                 outLen -= (int)trim;
             }
             _gpos = end;
+            _statedEnd = end;
         }
-        else if (_ogg?.StreamEndGranule is >= 0 and long stop && stop < _gpos)
+        else if (_ogg?.StreamEndGranule is >= 0 and long stop && stop < _gpos && stop >= _statedEnd)
         {
             // The end trim may cover whole packets before the last one. They finish on the last page without a
-            // position of their own; the clock runs on so that the last packet is cut too.
+            // position of their own; the clock runs on so that the last packet is cut too. A final position before one
+            // already stated is damage, and takes nothing from the packets ahead of the last.
             outLen -= (int)Math.Min(_gpos - stop, outLen);
         }
         if (_skipFrames > 0)
@@ -540,6 +544,7 @@ public sealed class VorbisDecoder : IAudioDecoder
         _silence = _filled = 0;
         _pos = frame;
         _gpos = 0;
+        _statedEnd = long.MinValue;
         _anchored = false;
         _skipFrames = 0;
         _ended = false;
@@ -578,6 +583,7 @@ public sealed class VorbisDecoder : IAudioDecoder
                 return true;
             }
             _countPosition = next;
+            if (p.EndFrame >= 0) _statedEnd = p.EndFrame;
             _countBlock = n;
             if (_previous.Length < p.Data.Length) _previous = new byte[p.Data.Length]; // bounded by the source's packet limit
             p.Data.CopyTo(_previous);
@@ -625,6 +631,7 @@ public sealed class VorbisDecoder : IAudioDecoder
         _synth.Reset();
         // No usable page (start of the link): the first packet ends at the link's first granule position.
         _gpos = startInLink == 0 ? _linkOffset[link] : startInLink;
+        _statedEnd = startInLink == 0 ? long.MinValue : startInLink;
         _anchored = true;
         _skipFrames = Math.Max(0, t - _gpos);
     }
