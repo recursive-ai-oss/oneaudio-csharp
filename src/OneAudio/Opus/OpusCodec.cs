@@ -589,21 +589,13 @@ public sealed class OpusStreamDecoder : IAudioDecoder
         if (_ogg is null) return endFrame >= 0 && endFrame == _statedEnd && _granule >= endFrame - _startOffset;
         if (_seeked) return false;
 
-        // Where the link's sound ends, in samples from the link start: known from its last page, which a seekable
-        // file has shown at open.
+        // Past the end the link's last page states (the next link starts its decoders afresh), or on a last page that ends
+        // within the pre-skip. Packets ahead of sound that is heard are all decoded, however far the pre-skip reaches: the
+        // decoder is exact only from the start, and a pre-skip is at most 65535 samples.
         long final = _ogg.StreamEndGranule;
-        long endOfSound = final >= 0 ? final - (_startKnown ? _startOffset : 0) : long.MaxValue;
-        long whole = _ogg.CanSeek && _startKnown ? _ogg.GetLink(_activeLink).LengthFrames - _startOffset : long.MaxValue;
-        long keep = Math.Max(_head.PreSkip, _discardUntil);
-
-        // Past the end of the link: the next link starts its decoders afresh.
-        if (_granule >= endOfSound || Math.Min(endOfSound, whole) <= _head.PreSkip) return true;
-
-        // Before the start of a link whose sound is shorter than what is dropped ahead of it: only the run-up the decoder
-        // needs is decoded (RFC 7845 section 4.6). The pre-skip of a sound file is far shorter than that run-up.
-        long sound = Math.Min(endOfSound, whole);
-        return _discardUntil <= _head.PreSkip && sound != long.MaxValue && sound - keep < keep
-            && _granule + length + SeekPreRoll <= keep;
+        if (final < 0) return false;
+        long endOfSound = final - (_startKnown ? _startOffset : 0);
+        return _granule >= endOfSound || endOfSound <= _head.PreSkip;
     }
 
     // The first packet after lost pages. The page's position and the durations of the packets on it say where this one

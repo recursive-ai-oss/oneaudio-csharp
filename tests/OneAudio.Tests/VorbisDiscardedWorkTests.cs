@@ -187,4 +187,28 @@ public class VorbisDiscardedWorkTests
         using var d = Open(ogg.ToArray());
         Assert.Equal(b.Granules([false, false, false])[^1], ReadAll(d).Length);
     }
+
+    // A last position before an earlier page's is damage: it cuts the last packet and nothing ahead of it.
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(100, false)]
+    [InlineData(5000, true)]
+    public void ADamagedLastPositionCutsOnlyTheLastPacket(int last, bool seekable)
+    {
+        var b = new VorbisStreamBuilder { Channels = 1, Coupling = false };
+        var pattern = b.BlockPattern(40);
+        var audio = b.AudioPackets(pattern);
+        long[] granules = b.Granules(pattern);
+        var plain = new OggBuilder();
+        AddLink(plain, b, 1, audio, granules);
+        var damaged = new OggBuilder();
+        AddLink(damaged, b, 1, audio, [.. granules[..^1], last]);
+
+        using var whole = Open(plain.ToArray());
+        float[] all = ReadAll(whole);
+        byte[] file = damaged.ToArray();
+        using var d = seekable ? Open(file)
+            : Assert.IsType<VorbisDecoder>(AudioDecoder.Open(new OggTestFiles.ForwardOnly(file), Registry));
+        Assert.Equal(all[..(int)granules[^2]], ReadAll(d));
+    }
 }

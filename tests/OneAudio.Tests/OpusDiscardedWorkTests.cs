@@ -84,17 +84,26 @@ public class OpusDiscardedWorkTests
         Assert.InRange(d.PacketsDecoded, 2, 3);
     }
 
-    // The pre-skip reaches far into the link and leaves little: only the run-up of 80 ms before it is decoded.
-    [Fact]
-    public void APreSkipThatLeavesLittleIsNotDecodedInFull()
+    // The decoder's state takes far longer than the 80 ms run-up of a seek to be exact, so a long pre-skip is decoded.
+    [Theory]
+    [InlineData(20000, 9920)]
+    [InlineData(65000, 100)]
+    public void ALongPreSkipGivesTheSamplesOfAFullDecode(int preSkip, int length)
     {
-        const int PreSkip = 65000;
-        var (sound, decoded) = Read(Link(1, PreSkip, PreSkip + 100), seekable: true);
-        Assert.Equal(100, sound.Length);
-        Assert.InRange(decoded, 4, 6);
+        var (all, _) = Read(Link(1, 0, Packets * Frame, onePage: false), seekable: true);
+        var (sound, _) = Read(Link(1, preSkip, preSkip + length), seekable: true);
+        Assert.Equal(all[preSkip..(preSkip + length)], sound);
+    }
 
-        // The same start with much sound after it is decoded from the first packet, as ever.
-        var (_, whole) = Read(Link(1, PreSkip, Packets * Frame, onePage: false), seekable: true);
-        Assert.Equal(Packets, whole);
+    // A last position before an earlier page's is damage: the pages ahead of the last still sound.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(100)]
+    [InlineData(20000)]
+    public void ADamagedLastPositionDoesNotSilenceTheEarlierPages(int last)
+    {
+        var (all, _) = Read(Link(1, 312, Packets * Frame, onePage: false), seekable: true);
+        var (sound, _) = Read(Link(1, 312, last, onePage: false), seekable: true);
+        Assert.Equal(all[..(150 * Frame - 312)], sound);
     }
 }
