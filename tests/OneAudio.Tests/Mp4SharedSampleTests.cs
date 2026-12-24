@@ -50,7 +50,7 @@ public class Mp4SharedSampleTests
             {
                 while (source.TryReadPacket(out _)) read++;
             });
-            Assert.InRange(read, 60, 80); // four megabytes beyond twice the bytes used
+            Assert.InRange(read, 2, 4); // 64 KiB beyond twice the bytes used
             source.SeekToFrame(0, out _);
         }
     }

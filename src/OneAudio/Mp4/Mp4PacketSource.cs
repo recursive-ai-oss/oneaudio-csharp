@@ -37,7 +37,9 @@ public sealed class Mp4PacketSource : IPacketSource
     private long _boxCount;
     private long _entryBudget;
     private uint _movieTimeScale;
-    private const long SharedBytes = 4 << 20;   // allowed beyond twice the file, for muxers that store a repeated sample once
+    // Allowed beyond twice the file, for muxers that store a repeated sample once. A sample can be one byte and a frame of
+    // sound, so this is also how many frames a file of almost no size can ask to have decoded.
+    private const long SharedBytes = 64 << 10;
     private long _bytesRead, _readEnd;          // sample bytes read since the last seek, and where the furthest sample read ends
     private bool _fragmented;
     private string? _smpb;
