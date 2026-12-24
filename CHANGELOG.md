@@ -7,6 +7,9 @@ versions follow [Semantic Versioning](https://semver.org/) once 1.0.0 is release
 
 ### Fixed
 
+- **Seeking in a FLAC file could decode everything before the target** when the file does not state its length (some
+  live captures) or its seek table has points far apart, taking seconds for a small file. Such seeks now search the file,
+  and in Ogg FLAC the frames passed over are no longer decoded. In 1.11.0 and earlier.
 - **A small Ogg Vorbis file could keep the decoder busy for a long time** (tens of seconds for a few kilobytes), in 1.11.0
   and earlier: it decoded in full the sound that the file's positions cut away, and worked out spectra that were empty.
   Both are now left out, and floor type 0 and channel coupling are faster. The samples are the same as before.

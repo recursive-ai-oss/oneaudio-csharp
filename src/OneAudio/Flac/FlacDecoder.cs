@@ -91,6 +91,7 @@ public sealed class FlacDecoder : IAudioDecoder
     // A native stream that lost frames: the block is silence for them, and the frame already decoded (its length) follows it.
     private bool _silent;
     private int _pendingLength;
+    private const int SeekPointReach = 256;   // blocks past a seek table point that are decoded rather than searched
     private FlacFrameHeader _previous, _probed;   // the last frame read, when _hasPrevious; the last one a search found
     private bool _hasPrevious;
     private long _filled;                         // silence inserted since the link or seek began
@@ -156,6 +157,9 @@ public sealed class FlacDecoder : IAudioDecoder
 
     /// <inheritdoc />
     public long PositionFrames => _seekTarget >= 0 ? _seekTarget : _blockStart + _blockPos;
+
+    /// <summary>Frames decoded, searches included: the measure of work tests hold seeking to.</summary>
+    internal long FramesDecoded => _fd.Decoded;
 
     /// <inheritdoc />
     public bool CanSeek => _packets is not null ? _packets.CanSeek : _stream!.CanSeek;
@@ -551,7 +555,7 @@ public sealed class FlacDecoder : IAudioDecoder
     // ---- Frame fetching ------------------------------------------------------------------------------
 
     /// <summary>Decodes the next frame into the frame decoder's buffers and advances the block position. False at the end.</summary>
-    private bool NextFrame()
+    private bool NextFrame(long discardBelow = 0)
     {
         long start = _blockStart + _blockLen;
         _blockStart = start;
@@ -592,6 +596,22 @@ public sealed class FlacDecoder : IAudioDecoder
                 // Audio past the declared sample count (possible only in a damaged stream) is not delivered.
                 if (!_positionFromHeader && _si.TotalSamples > 0 && start - _linkBase >= _si.TotalSamples) { _ended = true; return false; }
                 _limits.CheckPacketBytes(pkt.Data.Length);
+                // A frame a seek passes over needs no decoding: its packet's header says how long it is, and frames
+                // do not depend on each other. Not after lost pages, where the numbering still has to be followed.
+                if (discardBelow > 0 && _ogg is not { PacketFollowsGap: true }
+                    && FlacFrameHeaderParser.Parse(pkt.Data, out h) == FlacHeaderStatus.Ok && h.BlockSize <= _si.MaxBlockSize)
+                {
+                    long at = _positionFromHeader ? _linkBase + HeaderSample(h) : start;
+                    if (at + h.BlockSize <= discardBelow)
+                    {
+                        _positionFromHeader = false;
+                        _blockStart = at;
+                        _blockLen = h.BlockSize;
+                        _previous = h;
+                        _hasPrevious = true;
+                        return true;
+                    }
+                }
                 if (_fd.Decode(pkt.Data, out h, out used) == FlacFrameStatus.NeedMore)
                     throw new AudioFormatException("Truncated FLAC frame.");
                 discard = pkt.DiscardEndFrames;
@@ -849,7 +869,7 @@ public sealed class FlacDecoder : IAudioDecoder
                 _seekTarget = -1;
                 return true;
             }
-            if (!NextFrame())
+            if (!NextFrame(target))
             {
                 // End of stream: position is the end.
                 _seekTarget = _ended ? -1 : target;
@@ -883,7 +903,8 @@ public sealed class FlacDecoder : IAudioDecoder
         {
             int idx = Array.BinarySearch(ss, frame);
             if (idx < 0) idx = ~idx - 1;
-            if (idx >= 0 && (!canContinue || ss[idx] > next))
+            // A table with points far apart would have the seek decode all between them; the search below is cheaper.
+            if (idx >= 0 && (!canContinue || ss[idx] > next) && frame - ss[idx] <= SeekPointReach * (long)_si.MaxBlockSize)
             {
                 if (TryEnterSeekPoint(ss[idx], _firstFrameOff + so[idx])) return true;
                 _seekSamples = null;
@@ -892,8 +913,8 @@ public sealed class FlacDecoder : IAudioDecoder
             }
         }
         long total = _si.TotalSamples;
-        if (canContinue && (total <= 0 || frame - next <= 16L * _si.MaxBlockSize)) return true;
-        if (total <= 0 || _fileLen <= 0 || frame >= total)
+        if (canContinue && frame - next <= 16L * _si.MaxBlockSize) return true;
+        if (_fileLen <= 0 || (total > 0 && frame >= total))
         {
             if (canContinue) return true;
             Repositioned();
@@ -933,7 +954,10 @@ public sealed class FlacDecoder : IAudioDecoder
     {
         var io = _io!;
         Repositioned();
-        long loOff = _firstFrameOff, loSample = 0, hiOff = _fileLen;
+        // Positions count from the first frame; a stream cut from a longer one need not number it zero.
+        if (!Probe(_firstFrameOff, _fileLen, out _, out long first, out _)) first = 0;
+        frame += first;
+        long loOff = _firstFrameOff, loSample = first, hiOff = _fileLen;
         while (hiOff - loOff > 1)
         {
             long mid = loOff + (hiOff - loOff) / 2;
@@ -941,7 +965,7 @@ public sealed class FlacDecoder : IAudioDecoder
             if (fSample > frame) { hiOff = fOff; continue; }
             if (frame < fSample + fLen)
             {
-                _blockStart = fSample;
+                _blockStart = fSample - first;
                 _blockLen = fLen;
                 _blockDiscard = 0;
                 _blockPos = (int)(frame - fSample);
@@ -953,7 +977,7 @@ public sealed class FlacDecoder : IAudioDecoder
             loSample = fSample;
         }
         io.SetOffset(loOff);
-        _blockStart = loSample;
+        _blockStart = loSample - first;
         _blockLen = 0;
         _blockPos = 0;
         return true;

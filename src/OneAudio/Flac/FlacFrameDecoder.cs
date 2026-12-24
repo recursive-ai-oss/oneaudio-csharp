@@ -48,6 +48,8 @@ internal sealed class FlacFrameDecoder
     /// <summary>True forces the scalar path of the LPC restore loop (used by tests to compare against the vector path).</summary>
     public bool ForceScalar { get; set; }
 
+    internal long Decoded { get; private set; }
+
     /// <summary>
     /// Decodes the frame that starts at <c>data[0]</c>.
     /// </summary>
@@ -93,6 +95,7 @@ internal sealed class FlacFrameDecoder
         if (FlacCrc.Crc16(data[..end]) != (ushort)((data[end] << 8) | data[end + 1]))
             throw new AudioFormatException("FLAC frame checksum mismatch.");
         used = end + 2;
+        Decoded++;
         return FlacFrameStatus.Ok;
     }
 
