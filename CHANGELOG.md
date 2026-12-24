@@ -19,7 +19,9 @@ versions follow [Semantic Versioning](https://semver.org/) once 1.0.0 is release
   search the file, give up a search that keeps failing, and in Ogg FLAC no longer decode the frames passed over.
 - **A small Ogg Vorbis file could keep the decoder busy for a long time** (tens of seconds for a few kilobytes), in 1.11.0
   and earlier: it decoded in full the sound that the file's positions cut away, and worked out spectra that were empty.
-  Both are now left out, and floor type 0 and channel coupling are faster. The samples are the same as before.
+  Both are now left out, and floor type 0 and channel coupling are faster. A file
+  whose positions are right gives the same samples as before. In a seekable file whose positions stop advancing while its
+  sound goes on, the sound past the last of them is no longer given out.
 - **HE-AAC lost its high frequencies after a seek** in streams that do not begin with an SBR header, such as recordings
   cut out of a longer stream, and could keep the settings of another part of a stream that changes them. A seek now
   takes the header in force at the target from the access units before it.

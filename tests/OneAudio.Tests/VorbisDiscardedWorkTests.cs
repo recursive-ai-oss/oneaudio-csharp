@@ -70,6 +70,24 @@ public class VorbisDiscardedWorkTests
         Assert.Equal(2 * audio.Count, d.Transforms);
     }
 
+    // A file whose writer never filled in the positions still sounds: all but the first page, which its 0 places
+    // before the start.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void ALoneLinkWithoutPositionsIsStillHeard(long position)
+    {
+        var b = new VorbisStreamBuilder { Channels = 2 };
+        var pattern = b.BlockPattern(40);
+        var audio = b.AudioPackets(pattern);
+        var ogg = new OggBuilder();
+        AddLink(ogg, b, 1, audio, [.. audio.Select(_ => position)], eos: false);
+
+        using var d = Open(ogg.ToArray());
+        long all = b.Granules(pattern)[^1], firstPage = position == 0 ? b.Granules(pattern)[4] : 0;
+        Assert.Equal((all - firstPage) * 2, ReadAll(d).Length);
+    }
+
     // RFC 3533 section 4: the page marked end-of-stream is the last of its stream.
     [Theory]
     [InlineData(-1)]
@@ -190,10 +208,12 @@ public class VorbisDiscardedWorkTests
 
     // A last position before an earlier page's is damage: it cuts the last packet and nothing ahead of it.
     [Theory]
-    [InlineData(0, true)]
-    [InlineData(100, false)]
-    [InlineData(5000, true)]
-    public void ADamagedLastPositionCutsOnlyTheLastPacket(int last, bool seekable)
+    [InlineData(0, true, true)]
+    [InlineData(100, false, true)]
+    [InlineData(5000, true, true)]
+    [InlineData(0, true, false)]
+    [InlineData(5000, true, false)]
+    public void ADamagedLastPositionCutsOnlyTheLastPacket(int last, bool seekable, bool eos)
     {
         var b = new VorbisStreamBuilder { Channels = 1, Coupling = false };
         var pattern = b.BlockPattern(40);
@@ -202,13 +222,14 @@ public class VorbisDiscardedWorkTests
         var plain = new OggBuilder();
         AddLink(plain, b, 1, audio, granules);
         var damaged = new OggBuilder();
-        AddLink(damaged, b, 1, audio, [.. granules[..^1], last]);
+        AddLink(damaged, b, 1, audio, [.. granules[..^1], last], eos: eos);
 
         using var whole = Open(plain.ToArray());
         float[] all = ReadAll(whole);
         byte[] file = damaged.ToArray();
         using var d = seekable ? Open(file)
             : Assert.IsType<VorbisDecoder>(AudioDecoder.Open(new OggTestFiles.ForwardOnly(file), Registry));
-        Assert.Equal(all[..(int)granules[^2]], ReadAll(d));
+        // Only the end-of-stream page may trim: without one the last packet stays too.
+        Assert.Equal(all[..(int)granules[eos ? ^2 : ^1]], ReadAll(d));
     }
 }

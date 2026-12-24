@@ -438,11 +438,13 @@ public sealed class VorbisDecoder : IAudioDecoder
             _anchored = true;
         }
         // Sound beyond both its page's position and the link's last one is not part of the stream: it is neither given out
-        // nor computed. The page that ends the stream is trimmed below.
-        if (_canSeek && _ogg!.StreamEndGranule < 0)
+        // nor computed. The page that ends the stream is trimmed below. Positions that fall behind one already stated are
+        // damage and say nothing about where the stream ends. Nor does a lone link that states no position above 0: it is
+        // badly written, and its sound is all there is to go by.
+        if (_canSeek && _ogg!.StreamEndGranule < 0 && (_ogg.LinkEndGranule > 0 || _ogg.LinkCount > 1))
         {
             long last = Math.Max(_ogg.PageGranule, _ogg.LinkEndGranule);
-            if (_gpos > last) outLen -= (int)Math.Min(_gpos - last, outLen);
+            if (_gpos > last && last >= _statedEnd) outLen -= (int)Math.Min(_gpos - last, outLen);
         }
         if (end >= 0)
         {
