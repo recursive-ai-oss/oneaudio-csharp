@@ -108,7 +108,7 @@ internal sealed class VorbisResidue
                         // digits for partitions past the end are not stored.
                         var digits = cls.AsSpan(j * stride + pc, Math.Min(classWords, partsToRead - pc));
                         int i = classWords - 1;
-                        for (; temp != 0 && _classifications > 1; i--)
+                        for (; temp != 0 && i >= 0 && _classifications > 1; i--)
                         {
                             if (i < digits.Length) digits[i] = temp % _classifications;
                             temp /= _classifications;

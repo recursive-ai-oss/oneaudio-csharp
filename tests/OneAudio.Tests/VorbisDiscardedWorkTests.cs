@@ -100,4 +100,22 @@ public class VorbisDiscardedWorkTests
         Assert.All(got, v => Assert.Equal(0f, v));
         Assert.Equal(0, d.Transforms);
     }
+
+    // A class book may have more words than the classifications can spell; the excess digits are ignored (section 8.6.2).
+    [Fact]
+    public void AClassWordBeyondTheLastCombinationIsNotAnError()
+    {
+        var b = new VorbisStreamBuilder { Channels = 1, Coupling = false, ClassBook = 1 };
+        var w = new VorbisBitWriter();
+        w.Write(0, 1);
+        w.Write(0, 1);                        // short block
+        w.Write(1, 1); w.Write(100, 7); w.Write(100, 7);
+        w.WriteCodeword(15, 4);               // two classes and two partitions spell only 0 to 3
+        List<byte[]> audio = [w.ToArray(), w.ToArray(), w.ToArray()];
+        var ogg = new OggBuilder();
+        AddLink(ogg, b, 1, audio, b.Granules([false, false, false]));
+
+        using var d = Open(ogg.ToArray());
+        Assert.Equal(b.Granules([false, false, false])[^1], ReadAll(d).Length);
+    }
 }
