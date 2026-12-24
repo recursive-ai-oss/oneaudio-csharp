@@ -219,7 +219,7 @@ public sealed class VorbisDecoder : IAudioDecoder
     {
         if (!packets.TryReadPacket(out var comment) || !comment.IsHeader)
             throw MissingHeader(false);
-        setup.ParseComments(comment.Data, limits, allowance);
+        setup.ParseComments(comment.Data, limits, allowance, packets is OggPacketSource { PacketTruncated: true });
         if (!packets.TryReadPacket(out var setupPacket) || !setupPacket.IsHeader)
             throw MissingHeader(true);
         setup.ParseSetup(setupPacket.Data, limits, allowance, twin);
@@ -488,7 +488,7 @@ public sealed class VorbisDecoder : IAudioDecoder
                 setup.ParseSetup(p.Data, _limits, _canSeek ? null : _allowance, _setup);
                 break;
             }
-            setup.ParseComments(p.Data, _limits, _canSeek ? null : _allowance);
+            setup.ParseComments(p.Data, _limits, _canSeek ? null : _allowance, _packets is OggPacketSource { PacketTruncated: true });
             _nextCommentsRead = true;
         }
         _nextSetup = null;

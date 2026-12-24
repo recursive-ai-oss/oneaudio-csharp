@@ -76,12 +76,15 @@ internal sealed class VorbisSetup
         return new VorbisSetup { Channels = channels, SampleRate = (int)rate, BlockSize0 = 1 << b0, BlockSize1 = 1 << b1 };
     }
 
-    /// <summary>Parses the comment header (section 5). A damaged comment header is not fatal: the tags are just left empty.</summary>
-    public void ParseComments(ReadOnlySpan<byte> packet, AudioLimits limits, SetupAllowance? allowance = null)
+    /// <summary>
+    /// Parses the comment header (section 5). A damaged comment header is not fatal: the tags are just left empty. So are those of
+    /// one larger than <see cref="AudioLimits.MaxMetadataBytes"/>, or <paramref name="cut"/> short by the container.
+    /// </summary>
+    public void ParseComments(ReadOnlySpan<byte> packet, AudioLimits limits, SetupAllowance? allowance = null, bool cut = false)
     {
         allowance?.Read(packet.Length);
         CheckHeader(packet, 3);
-        limits.CheckMetadataBytes(packet.Length);
+        if (cut || packet.Length > limits.MaxMetadataBytes) return;
         var d = packet[7..];
         int pos = 0;
         try

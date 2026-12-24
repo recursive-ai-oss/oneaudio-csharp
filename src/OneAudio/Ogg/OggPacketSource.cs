@@ -15,6 +15,8 @@ public readonly record struct OggLinkInfo(uint SerialNumber, CodecId Codec, long
 /// <c>\x01vorbis</c> (Vorbis), <c>OpusHead</c> (Opus), <c>\x7fFLAC</c> or <c>fLaC</c> (FLAC). Streams of other codecs in
 /// the same file (video, text) are skipped. Header packets are returned with <see cref="PacketView.IsHeader"/> set:
 /// three for Vorbis, <c>OpusHead</c> and <c>OpusTags</c> for Opus, and the first packet plus the number announced in it for FLAC.
+/// A Vorbis comment header or <c>OpusTags</c> longer than <see cref="AudioLimits.MaxPacketBytes"/> (large cover art) is returned
+/// cut to that length rather than refused.
 /// </para>
 /// <para>
 /// <b>EndFrame.</b> An Ogg page carries one granule position, which belongs to the last packet that finishes on that
@@ -94,6 +96,7 @@ public sealed class OggPacketSource : IPacketSource
     // Packet assembly across pages.
     private byte[] _asm = new byte[4096];
     private int _asmLen;
+    private bool _asmCut;              // the packet being assembled is a comment header too long to keep whole
     private bool _asmPending;
     private bool _asmReturned;
 
@@ -204,6 +207,9 @@ public sealed class OggPacketSource : IPacketSource
         return false;
     }
 
+    /// <summary>Whether the packet most recently returned is a comment header that was cut short (see the class remarks).</summary>
+    internal bool PacketTruncated { get; private set; }
+
     /// <summary>Describes a link.</summary>
     /// <param name="index">0 to <see cref="LinkCount"/> - 1.</param>
     public OggLinkInfo GetLink(int index)
@@ -298,6 +304,7 @@ public sealed class OggPacketSource : IPacketSource
             _lastPacketEndsStream = lastOnPage && _pgEos;
             bool header = ClassifyHeader(data, out bool lastHeader);
             if (lastHeader) _dropRestOfPage = true;
+            PacketTruncated = _asmReturned && _asmCut;
             _packetIndexInLink++;
             PacketFollowsGap = false;
             if (!header)
@@ -525,7 +532,15 @@ public sealed class OggPacketSource : IPacketSource
 
     private void Append(ReadOnlySpan<byte> piece)
     {
+        if (_asmLen == 0) _asmCut = false;
         long needed = (long)_asmLen + piece.Length;
+        if (needed > _limits.MaxPacketBytes && (_asmCut || (!_audioSeen && IsCommentHeader(piece))))
+        {
+            // Comments, cover art among them, can be any size and no decoder needs them: keep what fits and drop the rest.
+            _asmCut = true;
+            piece = piece[..Math.Max(0, _limits.MaxPacketBytes - _asmLen)];
+            needed = (long)_asmLen + piece.Length;
+        }
         _limits.CheckPacketBytes(needed);
         if (needed > _asm.Length)
         {
@@ -535,6 +550,23 @@ public sealed class OggPacketSource : IPacketSource
         }
         piece.CopyTo(_asm.AsSpan(_asmLen));
         _asmLen += piece.Length;
+    }
+
+    // Whether the packet made of what is assembled and the next piece of it begins like a Vorbis comment header or OpusTags.
+    private bool IsCommentHeader(ReadOnlySpan<byte> piece)
+    {
+        Span<byte> start = stackalloc byte[8];
+        int have = Math.Min(_asmLen, start.Length);
+        _asm.AsSpan(0, have).CopyTo(start);
+        int more = Math.Min(piece.Length, start.Length - have);
+        piece[..more].CopyTo(start[have..]);
+        ReadOnlySpan<byte> head = start[..(have + more)];
+        return _codec.Name switch
+        {
+            "vorbis" => head.StartsWith("\u0003vorbis"u8),
+            "opus" => head.StartsWith("OpusTags"u8),
+            _ => false,
+        };
     }
 
     private bool ClassifyHeader(ReadOnlySpan<byte> d, out bool last)

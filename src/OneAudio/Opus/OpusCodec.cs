@@ -149,6 +149,7 @@ public sealed class OpusStreamDecoder : IAudioDecoder
     private long _seekStart;
     private long _position;
     private bool _eof;
+    private bool _tagsDue;       // forward-only: a new link has had its OpusHead, and OpusTags must come next
     private bool _disposed;
     private long _silence;       // frames of silence still to deliver in place of lost pages
     private long _filled;        // silence inserted since the link or seek began
@@ -171,16 +172,16 @@ public sealed class OpusStreamDecoder : IAudioDecoder
             _linkHeads = new OpusHead?[ogg.LinkCount];
             _linkHeads[0] = _head;
             var starts = new long[_linkHeads.Length];
-            starts[0] = ScanStartOffset(ogg);
+            starts[0] = ScanStartOffset(ogg, _head.PreSkip);
             for (int i = 1; i < _linkHeads.Length; i++)
             {
                 ogg.SeekToLink(i);
                 try
                 {
                     _linkHeads[i] = ReadHeaders(packets, limits);
-                    starts[i] = ScanStartOffset(ogg);
+                    starts[i] = ScanStartOffset(ogg, _linkHeads[i]!.PreSkip);
                 }
-                catch (AudioFormatException) { _linkHeads[i] = null; }
+                catch (AudioFormatException) { _linkHeads[i] = null; } // the run of playable links ends before it
             }
             _linkStarts = starts;
             ogg.SeekToLink(0);
@@ -200,16 +201,26 @@ public sealed class OpusStreamDecoder : IAudioDecoder
 
     // The first page that carries a position says how far the link's clock is ahead of its audio. On the last page a
     // smaller position trims the end instead (RFC 7845 sections 4.4 and 4.5).
-    private static long ScanStartOffset(OggPacketSource ogg)
+    private static long ScanStartOffset(OggPacketSource ogg, int preSkip)
     {
         long samples = 0;
         for (int count = 0; count < 10_000 && ogg.TryReadPacket(out var p) && !p.IsHeader; count++)
         {
             samples += DurationOf(p.Data);
-            if (p.EndFrame >= 0) return ogg.PacketEndsStream ? 0 : Math.Max(0, p.EndFrame - samples);
+            if (p.EndFrame < 0) continue;
+            if (IsBadStart(p.EndFrame, samples, ogg.PacketEndsStream, preSkip)) throw BadStart();
+            return ogg.PacketEndsStream ? 0 : p.EndFrame - samples;
         }
         return 0;
     }
+
+    // RFC 7845 section 4.5, on the first audio page that completes a packet: its position may not be less than the samples
+    // it completes, or, when it also ends the stream, than the pre-skip.
+    private static bool IsBadStart(long position, long samples, bool endsStream, int preSkip) =>
+        position < (endsStream ? preSkip : samples);
+
+    private static AudioFormatException BadStart() =>
+        new("Invalid Opus stream: the position of its first audio page is too small (RFC 7845 section 4.5).");
 
     private static OpusHead ReadHeaders(IPacketSource packets, AudioLimits limits)
     {
@@ -219,7 +230,7 @@ public sealed class OpusStreamDecoder : IAudioDecoder
         var head = OpusHead.Parse(first.Data, limits);
         if (!packets.TryReadPacket(out var tags) || !tags.IsHeader || tags.Data.Length < 8 || !tags.Data[..8].SequenceEqual("OpusTags"u8))
             throw new AudioFormatException("Missing OpusTags header.");
-        limits.CheckMetadataBytes(tags.Data.Length);
+        // The comments are not read, so their size is of no concern here.
         return head;
     }
 
@@ -464,6 +475,22 @@ public sealed class OpusStreamDecoder : IAudioDecoder
             // Not latched: the source may only be waiting for more data. End trimming comes from the packets themselves.
             if (!_src.TryReadPacket(out var p)) return false;
             _limits.CheckPacketBytes(p.Data.Length);
+            // A link that cannot be played (missing or bad headers, another layout) ends the audio before it. A seekable
+            // file's links were all read at open; otherwise each link's two headers are checked as they arrive.
+            if (_ogg is { CanSeek: true } && _ogg.CurrentLink > _runEnd) { _eof = true; return false; }
+            if (_ogg is { CanSeek: false })
+            {
+                if (_ogg.CurrentLink != _activeLink)
+                {
+                    if (!p.IsHeader || !OpusHead.IsHead(p.Data)) { _eof = true; return false; }
+                }
+                else if (_tagsDue)
+                {
+                    if (!p.IsHeader || !p.Data.StartsWith("OpusTags"u8)) { _eof = true; return false; }
+                    _tagsDue = false;
+                    continue;
+                }
+            }
             if (p.IsHeader)
             {
                 if (OpusHead.IsHead(p.Data))
@@ -473,11 +500,12 @@ public sealed class OpusStreamDecoder : IAudioDecoder
                     if (_ogg is not null && _ogg.CurrentLink == _activeLink) continue;
                     OpusHead h;
                     try { h = OpusHead.Parse(p.Data, _limits); }
-                    catch (UnsupportedAudioFormatException) { _eof = true; return false; }
+                    catch (AudioFormatException) { _eof = true; return false; }
                     // The format cannot change while reading: a different layout ends the stream here.
                     if (!h.SameLayout(_head)) { _eof = true; return false; }
                     if (_ogg is not null) _activeLink = _ogg.CurrentLink;
                     _head = h;
+                    _tagsDue = _ogg is { CanSeek: false };
                     foreach (var s in _streams) s.Reset();
                     SetupLink();
                     _seeked = false;
@@ -503,7 +531,14 @@ public sealed class OpusStreamDecoder : IAudioDecoder
             int end = n;
             if (!_startKnown && p.EndFrame >= 0)
             {
-                _startOffset = _ogg!.PacketEndsStream ? 0 : Math.Max(0, p.EndFrame - g1);
+                bool ends = _ogg!.PacketEndsStream;
+                if (IsBadStart(p.EndFrame, g1, ends, _head.PreSkip))
+                {
+                    if (_activeLink == 0) throw BadStart();
+                    _eof = true;
+                    return false;
+                }
+                _startOffset = ends ? 0 : p.EndFrame - g1;
                 _startKnown = true;
             }
             long endFrame = p.EndFrame >= 0 ? p.EndFrame - _startOffset : -1;

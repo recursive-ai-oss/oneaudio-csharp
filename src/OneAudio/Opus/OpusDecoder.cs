@@ -38,7 +38,8 @@ public sealed class OpusDecoder
     /// <summary>Creates a decoder that holds its input to <paramref name="limits"/>.</summary>
     /// <param name="sampleRate">48000 or 24000.</param>
     /// <param name="channels">1 or 2.</param>
-    /// <param name="limits">Limits; a packet longer than <see cref="AudioLimits.MaxPacketBytes"/> is refused by <c>Decode</c>.</param>
+    /// <param name="limits">Limits; a packet longer than <see cref="AudioLimits.MaxPacketBytes"/> is refused by <c>Decode</c>.
+    /// <see cref="AudioLimits.MaxSetupBytes"/> is not applied: the decoder's state is small and fixed by the rate and channel count.</param>
     /// <exception cref="AudioLimitExceededException">The rate or channel count is over a limit.</exception>
     public OpusDecoder(int sampleRate, int channels, AudioLimits limits)
         : this(sampleRate, channels)

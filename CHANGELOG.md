@@ -5,6 +5,17 @@ versions follow [Semantic Versioning](https://semver.org/) once 1.0.0 is release
 
 ## [Unreleased]
 
+### Fixed
+
+- **Ogg Vorbis and Opus files with large embedded cover art** (a comment header over 1 MiB) were refused. They now play. Comments
+  larger than `MaxMetadataBytes` are not read, so `VorbisDecoder.Comments` is empty for them, and a comment header larger than
+  `MaxPacketBytes` is returned by `OggPacketSource` cut to that length.
+- **Ogg Opus streams whose first audio page has an impossible position** (less than the samples on it, or a whole stream shorter
+  than its pre-skip) were played. They are invalid (RFC 7845 section 4.5) and are now refused; such a later link of a chained
+  file ends the audio before it.
+- **Chained Ogg Opus: a link without a proper `OpusTags` header** was played beyond `LengthFrames`, or failed with "Invalid Opus
+  packet". The audio now ends normally before it.
+
 ## [1.10.0] - 2026-12-23
 
 ### Security

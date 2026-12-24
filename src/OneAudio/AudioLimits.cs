@@ -28,7 +28,8 @@ public sealed record AudioLimits
 
     /// <summary>
     /// Most bytes of metadata (tags, comments, header chunks, codec header packets) read into memory for one item: each header
-    /// on its own, not their sum. FLAC tag and seek table blocks over it are skipped instead of refused. Default 1 MiB.
+    /// on its own, not their sum. Over it, FLAC tag and seek table blocks and Vorbis comment headers are left unread instead of refused
+    /// (large cover art), and Opus comment headers are never read by the decoder. Default 1 MiB.
     /// </summary>
     public int MaxMetadataBytes { get; init; } = 1 << 20;
 
