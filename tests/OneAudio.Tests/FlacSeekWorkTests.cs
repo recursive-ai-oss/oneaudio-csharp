@@ -42,7 +42,7 @@ public class FlacSeekWorkTests
     }
 
     // The identification header, then one packet a frame; all after the first <paramref name="kept"/> are cut away whole.
-    private sealed class CutAway(List<byte[]> packets, int kept) : IPacketSource
+    private sealed class CutAway(List<byte[]> packets, int kept, int cut = Block) : IPacketSource
     {
         private int _next = -1;
 
@@ -54,7 +54,7 @@ public class FlacSeekWorkTests
         {
             packet = default;
             if (++_next >= packets.Count) return false;
-            packet = new PacketView(packets[_next], -1, _next == 0, 0, Block, _next <= kept ? 0 : Block);
+            packet = new PacketView(packets[_next], -1, _next == 0, 0, Block, _next <= kept ? 0 : cut);
             return true;
         }
 
@@ -63,8 +63,11 @@ public class FlacSeekWorkTests
         public void Dispose() { }
     }
 
-    [Fact]
-    public void FramesTheContainerCutsAwayAreNotDecoded()
+    // A container may state a trim longer than the frame it comes with.
+    [Theory]
+    [InlineData(Block)]
+    [InlineData(Block + 100)]
+    public void FramesTheContainerCutsAwayAreNotDecoded(int cut)
     {
         using var encoder = new FlacPacketEncoder(new AudioFormat(8000, 1), new FlacEncoderSettings { BlockSize = Block });
         List<byte[]> packets = [encoder.GetOggIdentificationPacket()];
@@ -74,7 +77,7 @@ public class FlacSeekWorkTests
             while (encoder.TryReadPacket(out var packet)) packets.Add(packet.Data.ToArray());
         }
         using var d = (FlacDecoder)new AudioCodecRegistry().AddFlac().GetCodec(CodecId.Flac)
-            .CreateDecoder(new CutAway(packets, kept: 3), AudioLimits.Default);
+            .CreateDecoder(new CutAway(packets, kept: 3, cut), AudioLimits.Default);
         Assert.Equal(3 * Block, FlacFixtures.DecodeAll(d).Length);
         Assert.InRange(d.FramesDecoded, 3, 4);
     }
@@ -114,5 +117,21 @@ public class FlacSeekWorkTests
         using var d = FlacFixtures.Open(file);
         foreach (long target in new long[] { all.Length - 700, 100, all.Length / 2 + 5, all.Length / 3, all.Length - 1 })
             CheckSeek(d, all, target, 60);
+    }
+
+    // A search counts positions from the first frame's number, and must not take another frame for the first.
+    [Fact]
+    public void ADamagedFirstFrameDoesNotShiftSeeks()
+    {
+        byte[] file = Stream(0);
+        int[] all;
+        using (var linear = FlacFixtures.Open(file)) all = FlacFixtures.DecodeAll(linear);
+        int second = 4 + 38 + 8; // "fLaC", STREAMINFO, padding
+        file[second + 100] ^= 1;
+        using var d = FlacFixtures.Open(file);
+        d.Seek(all.Length / 2);
+        var got = new int[500];
+        Assert.Equal(500, d.ReadInteger(got));
+        Assert.Equal(all.AsSpan(all.Length / 2, 500), got.AsSpan());
     }
 }

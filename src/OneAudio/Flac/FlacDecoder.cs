@@ -613,7 +613,7 @@ public sealed class FlacDecoder : IAudioDecoder
                         _positionFromHeader = false;
                         _blockStart = at;
                         _blockLen = h.BlockSize;
-                        _blockDiscard = pkt.DiscardEndFrames;
+                        _blockDiscard = Math.Min(pkt.DiscardEndFrames, h.BlockSize);
                         _previous = h;
                         _hasPrevious = true;
                         return true;
@@ -963,7 +963,8 @@ public sealed class FlacDecoder : IAudioDecoder
         Repositioned();
         _searchAllowance = SearchFailures * (long)_si.MaxBlockSize;
         // Positions count from the first frame; a stream cut from a longer one need not number it zero.
-        if (!Probe(_firstFrameOff, _fileLen, out _, out long first, out _)) first = 0;
+        // A damaged first frame says nothing: the next one's number is not where the stream starts.
+        if (!Probe(_firstFrameOff, _fileLen, out long at, out long first, out _) || at != _firstFrameOff) first = 0;
         frame += first;
         long loOff = _firstFrameOff, loSample = first, hiOff = _fileLen;
         while (hiOff - loOff > 1)
