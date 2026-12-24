@@ -120,6 +120,13 @@ internal sealed class SbrDecoder
     }
 
     /// <summary>Marks the access unit as having no SBR payload (a lost packet, or a stream whose payload is absent here).</summary>
+    public static bool HasHeader(ReadOnlySpan<byte> data, bool crc)
+    {
+        var br = new AacBitReader(data);
+        if (crc) br.Skip(10);
+        return br.ReadBit();
+    }
+
     public void NoPayload()
     {
         _frameOk = false;
@@ -200,12 +207,7 @@ internal sealed class SbrDecoder
                 var ch = _ch[c];
                 ch.Transpose(_bands, _frame[c], _prev[c]);
                 ch.Adjust(_bands, _hdr, _frame[c]);
-                var p = _prev[c];
-                var f = _frame[c];
-                Array.Copy(f.InvfMode, p.InvfMode, SbrBands.MaxNoiseCoeffs);
-                p.Coupling = f.Coupling;
-                p.AmpRes = f.AmpResCurrent;
-                p.StopPos = f.Borders[f.NEnvelopes];
+                Remember(c);
             }
         }
         else
@@ -231,6 +233,26 @@ internal sealed class SbrDecoder
             }
             ch.ShiftOverlap();
         }
+        _frameOk = false;
+    }
+
+    // What the next frame's time-differential data builds on.
+    private void Remember(int c)
+    {
+        var p = _prev[c];
+        var f = _frame[c];
+        Array.Copy(f.InvfMode, p.InvfMode, SbrBands.MaxNoiseCoeffs);
+        p.Coupling = f.Coupling;
+        p.AmpRes = f.AmpResCurrent;
+        p.StopPos = f.Borders[f.NEnvelopes];
+    }
+
+    /// <summary>Follows the access unit given to <see cref="SetPayload"/> without producing sound: header and envelope history only.</summary>
+    public void Track()
+    {
+        if (_active) DecodeParameters(_coreChannels);
+        if (_active)
+            for (int c = 0; c < _coreChannels; c++) Remember(c);
         _frameOk = false;
     }
 

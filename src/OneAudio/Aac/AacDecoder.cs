@@ -53,6 +53,9 @@ namespace OneAudio.Aac;
 /// exactly (the noise of perceptual noise substitution is seeded per frame number so it matches too). With SBR, seeking first
 /// decodes three further frames to rebuild the filter bank and envelope history; the result is close to, but not bit-identical
 /// with, a linear decode, because the SBR noise generator and parametric stereo decorrelators run on from where they were.
+/// It also reads up to 64 access units further back, without decoding their audio, for the SBR header in force and the
+/// envelope history, so the high band is there even in a stream that starts between two headers; where those hold no header it
+/// looks back 512 units. A stream that repeats its header less often than that keeps the last one decoded, if any.
 /// </para>
 /// <para>
 /// <b>Errors.</b> A malformed access unit throws <see cref="AudioFormatException"/>. With <see cref="ConcealErrors"/> set, a
@@ -70,6 +73,10 @@ public sealed class AacDecoder : IAudioDecoder
     // Parametric stereo sends its settings only now and then (every 21 access units in streams seen), nothing of it can be
     // applied before they arrive, and parameters coded as differences in time need a further interval to come right.
     private const int PsPreroll = 44;
+    // How far before the preroll a seek looks for the SBR header in force, in access units. Encoders repeat the header
+    // about once a second at most (up to about 50 units); the second, wider look is for streams that repeat it rarely.
+    private const int HeaderSearch = 64;
+    private const int WideHeaderSearch = 512;
 
     private readonly IPacketSource _src;
     private readonly AacFrameDecoder _core;
@@ -383,25 +390,10 @@ public sealed class AacDecoder : IAudioDecoder
         return true;
     }
 
-    /// <inheritdoc />
-    public void Seek(long frame)
+    // Positions the source at a packet at least `lead` output frames before `frame`, or at the first one, and returns
+    // where that packet's output starts.
+    private long Land(long frame, long lead)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        if (!_src.CanSeek) throw new NotSupportedException("The source is not seekable.");
-        ArgumentOutOfRangeException.ThrowIfNegative(frame);
-        if (_length >= 0) ArgumentOutOfRangeException.ThrowIfGreaterThan(frame, _length);
-
-        _replayCount = _replayPos = 0;
-        if (_length >= 0 && frame >= _length)
-        {
-            _bufPos = _bufCount = 0;
-            _dropped = 0;
-            _tail = 0;
-            _pos = frame;
-            return;
-        }
-
-        long lead = (_sbr is null ? 1 : 1 + (PsActive ? PsPreroll : SbrPreroll)) * (long)_frame;
         long lowest = -(long)_src.PrimingFrames;
         long rate = _src.SampleRate > 0 ? _src.SampleRate : Format.SampleRate;
         long grid = Math.Max(1, ToContainer(_frame));
@@ -426,8 +418,77 @@ public sealed class AacDecoder : IAudioDecoder
             start = -(long)_prime;
             while (frame - start >= lead + _frame && NextPacket(out _, out _, out _)) start += _frame;
         }
+        return start;
+    }
+
+    // Lands `search` access units before the preroll and reads up to it, parsing only, so that the preroll starts with
+    // the SBR header and envelope history a linear decode would have there, wherever the stream and the seek begin.
+    // Returns where the next packet's output starts. Without a header in reach, the one already held stays, unless the
+    // search began at the first packet: then a linear decode has none here either.
+    private long FollowSbr(long frame, long lead, int search, out bool found)
+    {
+        long start = Land(frame, lead + search * (long)_frame);
+        bool fromFirst = start <= -(long)_prime;
+        _sbr!.Reset(false);
+        found = false;
+        while (frame - start >= lead + _frame && NextPacket(out var data, out _, out _))
+        {
+            start += _frame;
+            bool payload = data.Length > 0 && _core.Probe(data, out _) == AacProbeResult.Frame && _core.SbrPresent && !_core.SbrDualMono;
+            found |= payload && SbrDecoder.HasHeader(_core.SbrPayload, _core.SbrCrc);
+            if (!found) continue;
+            try
+            {
+                if (payload) _sbr.SetPayload(_core.SbrPayload, _core.SbrBits, _core.SbrCrc, _core.SbrPair);
+                else _sbr.NoPayload();
+                _sbr.Track();
+            }
+            catch (UnsupportedAudioFormatException)
+            {
+                // Decoding reports it if it gets to such a unit; a seek past it only drops the header.
+                _sbr.Reset(true);
+                found = false;
+            }
+        }
+        if (!found && fromFirst)
+        {
+            _sbr.Reset(true);
+            found = true;
+        }
+        return start;
+    }
+
+    /// <inheritdoc />
+    public void Seek(long frame)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (!_src.CanSeek) throw new NotSupportedException("The source is not seekable.");
+        ArgumentOutOfRangeException.ThrowIfNegative(frame);
+        if (_length >= 0) ArgumentOutOfRangeException.ThrowIfGreaterThan(frame, _length);
+
+        _replayCount = _replayPos = 0;
+        if (_length >= 0 && frame >= _length)
+        {
+            _bufPos = _bufCount = 0;
+            _dropped = 0;
+            _tail = 0;
+            _pos = frame;
+            return;
+        }
+
+        long lead = (_sbr is null ? 1 : 1 + (PsActive ? PsPreroll : SbrPreroll)) * (long)_frame;
+        long start;
+        if (_sbr is null || frame - lead <= -(long)_prime)
+        {
+            start = Land(frame, lead);
+            _sbr?.Reset(start <= -(long)_prime);
+        }
+        else
+        {
+            start = FollowSbr(frame, lead, HeaderSearch, out bool found);
+            if (!found) start = FollowSbr(frame, lead, WideHeaderSearch, out _);
+        }
         _core.Reset();
-        _sbr?.Reset(start <= -(long)_prime);
         _frameIndex = Math.Max(0, (start + _prime) / _frame);
         _skip = Math.Max(0, frame - start);
         _bufPos = _bufCount = 0;
