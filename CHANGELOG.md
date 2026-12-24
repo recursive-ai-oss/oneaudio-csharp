@@ -18,6 +18,9 @@ versions follow [Semantic Versioning](https://semver.org/) once 1.0.0 is release
 - **HE-AAC lost its high frequencies after a seek** in streams that do not begin with an SBR header, such as recordings
   cut out of a longer stream, and could keep the settings of another part of a stream that changes them. A seek now
   takes the header in force at the target from the access units before it.
+- **Ogg Vorbis end trimming stopped at the last packet.** A final granule position that cuts several packets now ends
+  the stream there, also before the next link of a chained file, and a non-seekable stream whose only position is on
+  the last page is trimmed too. In 1.11.0 and earlier.
 - **Opus and MP3 files written from input that had to be resampled** could be one sample longer than the input: 132,300 frames
   at 44.1 kHz made an Opus file of 144,001 samples. They now hold the input's length at the output rate, rounded.
 
