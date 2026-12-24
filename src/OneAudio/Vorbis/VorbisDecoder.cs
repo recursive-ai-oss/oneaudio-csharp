@@ -427,9 +427,10 @@ public sealed class VorbisDecoder : IAudioDecoder
         int front = 0;
         _gpos += outLen;
         long end = p.EndFrame;
-        if (!_anchored && end >= 0)
+        if (!_anchored && end >= 0 && !(_ogg?.PacketEndsStream ?? false))
         {
-            // Unseekable stream: adopt the first position the container reports as the granule clock.
+            // Unseekable stream: adopt the first position the container reports as the granule clock. A position
+            // on the page that ends the stream is the end trim instead, as ScanOffset has it.
             _gpos = end;
             _anchored = true;
         }
@@ -443,6 +444,12 @@ public sealed class VorbisDecoder : IAudioDecoder
                 outLen -= (int)trim;
             }
             _gpos = end;
+        }
+        else if (_ogg?.StreamEndGranule is >= 0 and long stop && stop < _gpos)
+        {
+            // The end trim may cover whole packets before the last one. They finish on the last page without a
+            // position of their own; the clock runs on so that the last packet is cut too.
+            outLen -= (int)Math.Min(_gpos - stop, outLen);
         }
         if (_skipFrames > 0)
         {
