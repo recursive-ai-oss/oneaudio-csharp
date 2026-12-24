@@ -33,6 +33,10 @@ internal sealed class AAudioStream : IOpenDevice
     private int _seenXruns;
     private long _played;
     private long _flushed; // frames thrown away that the device's counter of frames read does not include
+    private long _skew; // frames thrown away that the device's timestamps do not include
+    private long _flushMark; // frames written at a flush after which no timestamp has been looked at yet; 0 for none
+    private long _flushPosition; // the timestamps' position at that flush
+    private long _startTime; // when the stream was last started
     private bool _running;
 
     public AAudioStream(DeviceDirection direction, IDeviceEngine engine, AudioDeviceFormat format)
@@ -101,9 +105,29 @@ internal sealed class AAudioStream : IOpenDevice
                 long read = AAudioNative.GetFramesRead(_stream);
                 long flushed = Flushed(AAudioNative.GetFramesWritten(_stream), read);
                 read += flushed;
-                now = AAudioNative.GetTimestamp(_stream, AAudioNative.ClockMonotonic, out long position, out long time) == AAudioNative.Ok
-                    ? AAudioLogic.PlayedFrames(position + flushed, time, AAudioNative.MonotonicNanoseconds(), Format.SampleRate, read, previous)
-                    : Math.Max(read, previous);
+                if (AAudioNative.GetTimestamp(_stream, AAudioNative.ClockMonotonic, out long position, out long time) != AAudioNative.Ok)
+                {
+                    now = Math.Max(read, previous);
+                }
+                else
+                {
+                    long mark = Volatile.Read(ref _flushMark);
+                    if (mark != 0 && time <= Volatile.Read(ref _startTime))
+                    {
+                        now = previous; // the timestamp is from before the flush
+                    }
+                    else
+                    {
+                        if (mark != 0)
+                        {
+                            long age = AAudioNative.MonotonicNanoseconds() - time;
+                            Volatile.Write(ref _skew, AAudioLogic.FlushSkew(position, age, mark, _flushPosition, read, Format.SampleRate));
+                            Volatile.Write(ref _flushMark, 0);
+                        }
+
+                        now = AAudioLogic.PlayedFrames(position + Volatile.Read(ref _skew), time, AAudioNative.MonotonicNanoseconds(), Format.SampleRate, read, previous);
+                    }
+                }
             }
             else
             {
@@ -136,6 +160,7 @@ internal sealed class AAudioStream : IOpenDevice
             return false;
         }
 
+        Volatile.Write(ref _startTime, AAudioNative.MonotonicNanoseconds());
         int rc = AAudioNative.RequestStart(_stream);
         if (rc != AAudioNative.Ok)
         {
@@ -194,6 +219,9 @@ internal sealed class AAudioStream : IOpenDevice
         }
 
         long played = FramesPlayed;
+        long presented = AAudioNative.GetTimestamp(_stream, AAudioNative.ClockMonotonic, out long at, out _) == AAudioNative.Ok
+            ? at
+            : played - _skew;
         bool flushed = AAudioNative.RequestFlush(_stream) == AAudioNative.Ok;
         if (flushed)
         {
@@ -203,6 +231,8 @@ internal sealed class AAudioStream : IOpenDevice
             playedFrames = Math.Min(played, written);
             discardedFrames = written - playedFrames;
             Volatile.Write(ref _played, Math.Max(written, played));
+            _flushPosition = presented;
+            Volatile.Write(ref _flushMark, written);
         }
 
         if (running && !Start(out string reason))

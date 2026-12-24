@@ -5,12 +5,19 @@ versions follow [Semantic Versioning](https://semver.org/) once 1.0.0 is release
 
 ## [Unreleased]
 
+### Added
+
+- `DeviceStreamOptions.Purpose` (`AudioStreamPurpose`: `Game`, the default and the behaviour so far; `Music`; `Movie`). On
+  Android, `Music` and `Movie` mark the stream as media and leave out the low-latency path; other systems ignore it.
+
 ### Fixed
 
 - **Android on arm64: the program ended at the first sound** when .NET ran it with CoreCLR (a segmentation fault in the system's
   audio library, at its first call into the library). The AAudio backend no longer gives AAudio any callback: a thread of its own
   writes and reads with AAudio's blocking calls, and a disconnect is learned from their results. The output buffer holds one block
   more than before, so latency is a few milliseconds higher.
+- **Android: after `Discard` the position stood still, longer with every one** (about a tenth of a second more each time),
+  where the device's timestamps leave out the frames thrown away.
 
 ## [1.11.1] - 2026-12-24
 

@@ -21,7 +21,10 @@ internal static unsafe partial class AAudioNative
     public const int SharingShared = 1;
     public const int PerformanceNone = 10;
     public const int PerformanceLowLatency = 12;
+    public const int UsageMedia = 1;
     public const int UsageGame = 14;
+    public const int ContentMusic = 2;
+    public const int ContentMovie = 3;
     public const int ContentSonification = 4;
     public const int InputPresetGeneric = 1;
 

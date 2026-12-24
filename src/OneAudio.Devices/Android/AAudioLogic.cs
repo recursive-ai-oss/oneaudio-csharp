@@ -40,6 +40,19 @@ internal static class AAudioLogic
         return Math.Max(estimate, previous);
     }
 
+    /// <summary>
+    /// The frames to add to a timestamp's position after a flush. On some paths the timestamp goes on counting only what was
+    /// presented, so that everything thrown away is missing from it: the frames written less those presented when flushing. On
+    /// others it counts them, and nothing is to be added. The device cannot have presented more than it has read, which tells the
+    /// two apart.
+    /// </summary>
+    public static long FlushSkew(long framePosition, long ageNanoseconds, long writtenAtFlush, long positionAtFlush, long framesRead, int sampleRate)
+    {
+        long missing = Math.Max(0, writtenAtFlush - positionAtFlush);
+        long now = framePosition + (long)(Math.Max(0, ageNanoseconds) * (double)sampleRate / 1e9);
+        return now + missing <= framesRead + (sampleRate / 100) ? missing : 0;
+    }
+
     /// <summary>The AAudio device id for a <see cref="DeviceStreamOptions.DeviceId"/>: null or "default" is the system default (0, "unspecified"), otherwise a decimal Android device id.</summary>
     public static bool TryParseDeviceId(string? id, out int deviceId)
     {

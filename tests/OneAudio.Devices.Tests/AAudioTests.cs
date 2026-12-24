@@ -33,6 +33,17 @@ public class AAudioTests
         Assert.Equal(48_000, AAudioLogic.PlayedFrames(48_000, 2_000_000_000, 1_000_000_000, 48_000, 60_000, 0));
     }
 
+    [Fact]
+    public void FlushSkew_IsWhatATimestampLacksOfTheFramesThrownAway()
+    {
+        // Flushed with 48000 written and 43000 presented; 2 ms after a start the timestamp has moved on from 43000 only.
+        Assert.Equal(5_000, AAudioLogic.FlushSkew(43_200, 2_000_000, 48_000, 43_000, 50_000, 48_000));
+        // A timestamp that counts the frames thrown away is left as it is: it could not be 5000 frames on.
+        Assert.Equal(0, AAudioLogic.FlushSkew(48_200, 2_000_000, 48_000, 43_000, 50_000, 48_000));
+        // Nothing was waiting.
+        Assert.Equal(0, AAudioLogic.FlushSkew(48_200, 0, 48_000, 48_000, 50_000, 48_000));
+    }
+
     [Theory]
     [InlineData(null, true, 0)]
     [InlineData("", true, 0)]

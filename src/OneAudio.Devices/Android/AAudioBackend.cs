@@ -106,7 +106,8 @@ public sealed class AAudioBackend : IAudioDeviceBackend
             AAudioNative.SetChannelCount(builder, o.Channels);
             AAudioNative.SetSampleRate(builder, o.SampleRate);
             AAudioNative.SetSharingMode(builder, AAudioNative.SharingShared);
-            AAudioNative.SetPerformanceMode(builder, AAudioNative.PerformanceLowLatency);
+            bool game = !output || o.Purpose == AudioStreamPurpose.Game;
+            AAudioNative.SetPerformanceMode(builder, game ? AAudioNative.PerformanceLowLatency : AAudioNative.PerformanceNone);
             if (deviceId != 0)
             {
                 AAudioNative.SetDeviceId(builder, deviceId);
@@ -114,8 +115,14 @@ public sealed class AAudioBackend : IAudioDeviceBackend
 
             if (output)
             {
-                // Game sound, so the system's focus and volume policy treats the app as a game.
-                AAudioNative.TrySetUsage(builder, AAudioNative.UsageGame, AAudioNative.ContentSonification);
+                // The system applies its volume, ducking and power policy by these.
+                (int usage, int content) = o.Purpose switch
+                {
+                    AudioStreamPurpose.Music => (AAudioNative.UsageMedia, AAudioNative.ContentMusic),
+                    AudioStreamPurpose.Movie => (AAudioNative.UsageMedia, AAudioNative.ContentMovie),
+                    _ => (AAudioNative.UsageGame, AAudioNative.ContentSonification),
+                };
+                AAudioNative.TrySetUsage(builder, usage, content);
             }
             else
             {
