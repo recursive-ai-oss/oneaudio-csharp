@@ -534,7 +534,7 @@ public unsafe class WasapiTests
         private readonly nint _renderMemory = Marshal.AllocHGlobal(1 << 16);
         private readonly nint _captureMemory = Marshal.AllocHGlobal(1 << 16);
 
-        public Rig(DeviceDirection direction, bool exclusive, WasapiSampleKind kind, int bufferFrames, int channels = 2, WasapiNotifications? notifications = null)
+        public Rig(DeviceDirection direction, bool exclusive, WasapiSampleKind kind, int bufferFrames, int channels = 2, WasapiNotifications? notifications = null, IDeviceEngine? engine = null)
         {
             Render.Buffer = _renderMemory;
             Capture.Current = _captureMemory;
@@ -564,7 +564,7 @@ public unsafe class WasapiTests
             Stream = new WasapiStream(
                 new WasapiParts(client, render, capture, clock, 0, 0),
                 direction,
-                Engine,
+                engine ?? Engine,
                 new AudioDeviceFormat(48_000, channels),
                 null,
                 exclusive,
@@ -688,6 +688,69 @@ public unsafe class WasapiTests
         Assert.Equal(1, rig.Client.Stops);
     }
 
+    // A backend over the fake, without the stream's own thread, which needs Windows: discarding runs on a second thread and is
+    // waited for, as the stream does it.
+    private sealed class FakeWasapiBackend : IAudioDeviceBackend, IOpenDevice
+    {
+        private Rig? _rig;
+
+        public string Name => "wasapi fake";
+
+        public DeviceBackendKind Kind => DeviceBackendKind.Manual;
+
+        public bool IsManual => true;
+
+        public bool NotifiesDeviceChanges => true;
+
+        public bool IsAvailable => true;
+
+        public AudioDeviceFormat Format => _rig!.Stream.Format;
+
+        public AudioDeviceInfo? Device => null;
+
+        public int PeriodFrames => _rig!.Stream.PeriodFrames;
+
+        public int BufferFrames => _rig!.Stream.BufferFrames;
+
+        public long FramesPlayed => _rig!.Stream.FramesPlayed;
+
+        public int QueuedFrames => _rig!.Stream.QueuedFrames;
+
+        public string? Detail => null;
+
+        public IReadOnlyList<AudioDeviceInfo> List(DeviceDirection direction) => [];
+
+        public AudioDeviceInfo? GetDefault(DeviceDirection direction) => null;
+
+        public bool TryOpen(DeviceDirection direction, DeviceStreamOptions options, IDeviceEngine engine, out IOpenDevice? stream, out string reason)
+        {
+            _rig = new Rig(direction, exclusive: false, WasapiSampleKind.Float32, bufferFrames: 480, engine: engine);
+            (stream, reason) = (this, string.Empty);
+            return true;
+        }
+
+        public bool Start(out string reason) => _rig!.Stream.BeginRunning(out reason);
+
+        public void Pause() => _rig!.Stream.EndRunning();
+
+        public bool Discard(out long playedFrames, out long discardedFrames)
+        {
+            bool done = false;
+            long played = 0;
+            long discarded = 0;
+            var device = new Thread(() => done = _rig!.Stream.DiscardQueued(out played, out discarded)) { IsBackground = true };
+            device.Start();
+            device.Join();
+            (playedFrames, discardedFrames) = (played, discarded);
+            return done;
+        }
+
+        public void Dispose() => _rig!.Dispose();
+    }
+
+    [Fact]
+    public void Discard_DoesNotHangACallbackThatReadsTheCounters() => DiscardWhileReadingCounters.Run(null, new FakeWasapiBackend());
+
     [Fact]
     public void Discard_ResetsTheClient_AndThePositionGoesOnFromWhatWasWritten()
     {
@@ -699,8 +762,8 @@ public unsafe class WasapiTests
         rig.Client.Padding = 0;
         rig.Clock.Position = 0; // as a reset clock reads
 
-        Assert.True(rig.Stream.DiscardQueued(out long discarded));
-        Assert.Equal(380, discarded);
+        Assert.True(rig.Stream.DiscardQueued(out long heard, out long discarded));
+        Assert.Equal((480L, 380L), (heard, discarded));
         Assert.Equal(1, rig.Client.Resets);
         Assert.Equal(2, rig.Client.Starts);
         rig.Stream.Step();
@@ -710,7 +773,7 @@ public unsafe class WasapiTests
         Assert.Equal(1340, rig.Stream.FramesPlayed);
 
         rig.Client.ResetHr = unchecked((int)0x88890005); // AUDCLNT_E_NOT_STOPPED
-        Assert.False(rig.Stream.DiscardQueued(out discarded));
+        Assert.False(rig.Stream.DiscardQueued(out heard, out discarded));
         Assert.Equal(0, discarded);
         Assert.Equal(3, rig.Client.Starts); // and it runs on
     }

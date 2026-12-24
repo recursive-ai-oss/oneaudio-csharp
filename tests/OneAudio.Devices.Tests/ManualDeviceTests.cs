@@ -41,6 +41,25 @@ public class ManualDeviceTests
     }
 
     [Fact]
+    public void Discard_KeepsThePeaksOfWhatWasHeardOnly()
+    {
+        var backend = new ManualBackend { LagFrames = 700, PeriodFrames = 256 };
+        long frame = 0;
+        RenderCallback loudAfterTheFirstBlock = (output, in context) =>
+        {
+            output.Fill(frame < 256 ? 0.25f : 0.75f);
+            frame += output.Length / 2;
+        };
+        using var device = AudioOutputDevice.Open(loudAfterTheFirstBlock, new DeviceStreamOptions { Limiter = OutputLimiterMode.Clamp }, backend);
+        device.Start();
+        device.Advance(1000); // 300 frames heard: the first block, and part of a loud one
+
+        Assert.True(device.Discard());
+        var c = device.Counters;
+        Assert.Equal((0.75f, 0.25f), (c.PeakWritten, c.PeakPlayed));
+    }
+
+    [Fact]
     public void Discard_WhereTheBackendCannot_ReturnsFalseAndLeavesTheQueue()
     {
         var backend = new ManualBackend { LagFrames = 700, CanDiscard = false };

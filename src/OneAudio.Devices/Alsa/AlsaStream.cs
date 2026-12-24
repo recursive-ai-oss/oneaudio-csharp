@@ -109,8 +109,9 @@ internal sealed class AlsaStream : IOpenDevice
         Volatile.Write(ref _needPrepare, 1);
     }
 
-    public bool Discard(out long discardedFrames)
+    public bool Discard(out long playedFrames, out long discardedFrames)
     {
+        playedFrames = 0;
         discardedFrames = 0;
         if (Volatile.Read(ref _lost) != 0 || Thread.CurrentThread == _thread)
         {
@@ -134,6 +135,7 @@ internal sealed class AlsaStream : IOpenDevice
             if (AlsaNative.Drop(_pcm) >= 0)
             {
                 dropped = true;
+                playedFrames = written - queued;
                 discardedFrames = queued;
                 Volatile.Write(ref _played, written);
                 Volatile.Write(ref _queued, 0);

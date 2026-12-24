@@ -11,7 +11,8 @@ namespace OneAudio.Devices;
 /// <para>
 /// Threads: the stream's own real-time thread runs <see cref="Render"/>/<see cref="Capture"/> and takes no lock. One supervisor thread (none for a
 /// manual backend, see <see cref="Pump"/>) does the slow work. Control calls hold <c>_lifecycle</c> briefly and never wait for the audio thread
-/// except through <see cref="IOpenDevice.Pause"/>, which guarantees the callbacks have ended.
+/// except through <see cref="IOpenDevice.Pause"/>, which guarantees the callbacks have ended, and <see cref="IOpenDevice.Discard"/>.
+/// Neither is called while holding <c>_fold</c>, which a callback takes when it reads the counters.
 /// </para>
 /// </summary>
 internal sealed class DeviceEngine : IDeviceEngine, IDisposable
@@ -50,6 +51,7 @@ internal sealed class DeviceEngine : IDeviceEngine, IDisposable
     private bool _userSuspended;
     private int _dropHeld;
     private long _discardedFrames; // under _fold
+    private bool _discarding; // under _fold
     private bool _systemSuspended;
     private bool _gap; // a device was lost or missing since the last successful open
     private string? _currentId;
@@ -535,6 +537,11 @@ internal sealed class DeviceEngine : IDeviceEngine, IDisposable
     /// <summary>Reads the device position and takes the peaks of blocks it has finished. Call under <c>_fold</c>.</summary>
     private void FoldPlayed()
     {
+        if (_discarding)
+        {
+            return; // the position is about to jump; Discard folds it
+        }
+
         var s = Volatile.Read(ref _stream);
         long streamPlayed = s?.FramesPlayed ?? 0;
         long streamWritten = Volatile.Read(ref _streamWritten);
@@ -616,22 +623,46 @@ internal sealed class DeviceEngine : IDeviceEngine, IDisposable
                 return true; // with no device open, nothing is queued
             }
 
-            // Held across the drop, so that nothing reading the counters takes the dropped blocks' peaks as played.
+            // The backend waits for the render thread to stop, and a render callback may read Counters, which takes _fold: the lock
+            // is let go meanwhile, and folding is put off so that nothing takes the dropped blocks' peaks as played.
             lock (_fold)
             {
                 FoldPlayed();
+                _discarding = true;
+            }
 
-                // Audio held for rate conversion is as old as what is queued; the next render drops it.
-                Volatile.Write(ref _dropHeld, 1);
-                if (!s.Discard(out long frames))
+            // Audio held for rate conversion is as old as what is queued; the next render drops it.
+            Volatile.Write(ref _dropHeld, 1);
+            bool done = false;
+            long heard = 0;
+            long dropped = 0;
+            try
+            {
+                done = s.Discard(out heard, out dropped);
+            }
+            finally
+            {
+                lock (_fold)
                 {
-                    Volatile.Write(ref _dropHeld, 0);
-                    return false;
-                }
+                    _discarding = false;
+                    if (done)
+                    {
+                        _discardedFrames += dropped;
+                        RaiseMax(ref _peakPlayedBits, _peaks.Take(heard));
+                        _ = _peaks.Take(heard + dropped);
+                    }
+                    else
+                    {
+                        Volatile.Write(ref _dropHeld, 0);
+                    }
 
-                _discardedFrames += frames;
-                _ = _peaks.Take(Math.Min(s.FramesPlayed, Volatile.Read(ref _streamWritten)));
-                FoldPlayed();
+                    FoldPlayed();
+                }
+            }
+
+            if (!done)
+            {
+                return false;
             }
 
             return true;

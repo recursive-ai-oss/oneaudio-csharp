@@ -49,6 +49,7 @@ internal sealed class WasapiStream : IOpenDevice
     private long _frames;
     private long _written; // device thread: frames released into the buffer
     private long _positionBase; // device thread: where the clock's zero is, after a reset
+    private long _playedAtDiscard;
     private long _discarded;
     private long _delivered;
     private int _queued;
@@ -141,8 +142,9 @@ internal sealed class WasapiStream : IOpenDevice
         }
     }
 
-    public bool Discard(out long discardedFrames)
+    public bool Discard(out long playedFrames, out long discardedFrames)
     {
+        playedFrames = 0;
         discardedFrames = 0;
         lock (_control)
         {
@@ -157,7 +159,7 @@ internal sealed class WasapiStream : IOpenDevice
             }
 
             bool ok = Post(CommandDiscard);
-            discardedFrames = ok ? _discarded : 0;
+            (playedFrames, discardedFrames) = ok ? (_playedAtDiscard, _discarded) : (0, 0);
             return ok;
         }
     }
@@ -256,7 +258,7 @@ internal sealed class WasapiStream : IOpenDevice
                 _commandOk = true;
                 break;
             case CommandDiscard:
-                _commandOk = DiscardQueued(out _discarded);
+                _commandOk = DiscardQueued(out _playedAtDiscard, out _discarded);
                 break;
             case CommandQuit:
                 EndRunning();
@@ -325,15 +327,17 @@ internal sealed class WasapiStream : IOpenDevice
     /// Stops the client, resets it, which empties its buffer and returns its clock to zero, and starts it again if it was
     /// running. The position goes on from all that was written.
     /// </summary>
-    internal bool DiscardQueued(out long discardedFrames)
+    internal bool DiscardQueued(out long playedFrames, out long discardedFrames)
     {
+        playedFrames = 0;
         discardedFrames = 0;
         bool running = _running;
         EndRunning();
         bool reset = Volatile.Read(ref _lost) == 0 && WasapiNative.Reset(_client) >= 0;
         if (reset && _output)
         {
-            discardedFrames = Math.Max(0, _written - Volatile.Read(ref _frames));
+            playedFrames = Math.Min(Volatile.Read(ref _frames), _written);
+            discardedFrames = _written - playedFrames;
             _positionBase = _written;
             Volatile.Write(ref _frames, _written);
             Volatile.Write(ref _queued, 0);

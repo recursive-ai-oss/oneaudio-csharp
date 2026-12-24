@@ -404,8 +404,9 @@ public sealed class ManualBackend : IAudioDeviceBackend
             }
         }
 
-        public bool Discard(out long discardedFrames)
+        public bool Discard(out long playedFrames, out long discardedFrames)
         {
+            playedFrames = 0;
             discardedFrames = 0;
             if (!_owner.CanDiscard || Volatile.Read(ref _lost) != 0)
             {
@@ -413,7 +414,8 @@ public sealed class ManualBackend : IAudioDeviceBackend
             }
 
             long frames = Volatile.Read(ref _frames);
-            discardedFrames = frames - FramesPlayed;
+            playedFrames = FramesPlayed;
+            discardedFrames = frames - playedFrames;
             Volatile.Write(ref _dropped, frames);
             return true;
         }

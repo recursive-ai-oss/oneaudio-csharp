@@ -123,10 +123,12 @@ public interface IOpenDevice : IDisposable
     /// <see cref="FramesPlayed"/> has moved past them, so it stays comparable with the frames rendered for this stream.
     /// The default does nothing and returns false, for a device that cannot take back what it was given.
     /// </summary>
+    /// <param name="playedFrames">The stream's position when the queue was dropped, before moving past it.</param>
     /// <param name="discardedFrames">The number of frames thrown away.</param>
     /// <returns>False when the queued audio is still going to play.</returns>
-    bool Discard(out long discardedFrames)
+    bool Discard(out long playedFrames, out long discardedFrames)
     {
+        playedFrames = 0;
         discardedFrames = 0;
         return false;
     }

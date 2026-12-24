@@ -125,6 +125,13 @@ public class AlsaTests
     }
 
     [Fact]
+    public void DiscardDoesNotHangACallbackThatReadsTheCounters()
+    {
+        RequireAlsa();
+        DiscardWhileReadingCounters.Run("null", new AlsaBackend());
+    }
+
+    [Fact]
     public void SuspendDrainsTheDevice_AndResumeContinuesCounting()
     {
         RequireAlsa();

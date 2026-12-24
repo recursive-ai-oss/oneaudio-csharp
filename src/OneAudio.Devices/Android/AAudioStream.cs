@@ -160,8 +160,9 @@ internal sealed class AAudioStream : IOpenDevice, IAAudioClient
         return flushed;
     }
 
-    public bool Discard(out long discardedFrames)
+    public bool Discard(out long playedFrames, out long discardedFrames)
     {
+        playedFrames = 0;
         discardedFrames = 0;
         if (_direction != DeviceDirection.Output || Volatile.Read(ref _lost) != 0 || Volatile.Read(ref _closing) != 0)
         {
@@ -182,7 +183,8 @@ internal sealed class AAudioStream : IOpenDevice, IAAudioClient
             WaitUntilSettled(AAudioNative.StateFlushed);
             long written = AAudioNative.GetFramesWritten(_stream);
             Volatile.Write(ref _flushed, Math.Max(0, written - AAudioNative.GetFramesRead(_stream)));
-            discardedFrames = Math.Max(0, written - played);
+            playedFrames = Math.Min(played, written);
+            discardedFrames = written - playedFrames;
             Volatile.Write(ref _played, Math.Max(written, played));
         }
 
