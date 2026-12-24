@@ -79,6 +79,28 @@ public class FlacSeekWorkTests
         Assert.InRange(d.FramesDecoded, 3, 4);
     }
 
+    // Whole frames with a wrong checksum: each costs a decode to find out, and a search must not try them all.
+    [Fact]
+    public void ASearchGivesUpOnAStreamFullOfDamagedFrames()
+    {
+        using var encoder = new FlacPacketEncoder(new AudioFormat(8000, 1), new FlacEncoderSettings { BlockSize = Block });
+        var file = new MemoryStream();
+        file.Write("fLaC"u8);
+        file.Write(encoder.GetStreamInfoBlock());
+        var samples = new int[Block];
+        encoder.WriteInteger(samples);
+        encoder.WriteInteger(samples);
+        Assert.True(encoder.TryReadPacket(out var good));
+        byte[] damaged = good.Data.ToArray();
+        file.Write(damaged);
+        damaged[^1] ^= 1;
+        for (int i = 0; i < 5000; i++) file.Write(damaged);
+
+        using var d = FlacFixtures.Open(file.ToArray());
+        Assert.Throws<AudioFormatException>(() => d.Seek(500_000));
+        Assert.InRange(d.FramesFailed, 1, 70);
+    }
+
     [Theory]
     [InlineData(0, false)]
     [InlineData(700, false)]

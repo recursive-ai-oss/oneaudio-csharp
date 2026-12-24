@@ -91,6 +91,12 @@ public sealed class FlacDecoder : IAudioDecoder
     // A native stream that lost frames: the block is silence for them, and the frame already decoded (its length) follows it.
     private bool _silent;
     private int _pendingLength;
+    private const int SearchFailures = 64;    // blocks of the largest size that one search may decode in vain
+    private long _searchAllowance;            // samples of failed frames a search may still spend
+
+    /// <summary>Frames that searches decoded and found damaged: with <see cref="FramesDecoded"/>, the work of seeking.</summary>
+    internal long FramesFailed { get; private set; }
+
     private const int SeekPointReach = 256;   // blocks past a seek table point that are decoded rather than searched
     private FlacFrameHeader _previous, _probed;   // the last frame read, when _hasPrevious; the last one a search found
     private bool _hasPrevious;
@@ -955,6 +961,7 @@ public sealed class FlacDecoder : IAudioDecoder
     {
         var io = _io!;
         Repositioned();
+        _searchAllowance = SearchFailures * (long)_si.MaxBlockSize;
         // Positions count from the first frame; a stream cut from a longer one need not number it zero.
         if (!Probe(_firstFrameOff, _fileLen, out _, out long first, out _)) first = 0;
         frame += first;
@@ -962,7 +969,13 @@ public sealed class FlacDecoder : IAudioDecoder
         while (hiOff - loOff > 1)
         {
             long mid = loOff + (hiOff - loOff) / 2;
-            if (!Probe(mid, hiOff, out long fOff, out long fSample, out int fLen)) { hiOff = mid; continue; }
+            if (!Probe(mid, hiOff, out long fOff, out long fSample, out int fLen))
+            {
+                // So much that looks like frames and is not: stop searching and decode from the start, which says what is wrong.
+                if (_searchAllowance < 0) { loOff = _firstFrameOff; loSample = first; break; }
+                hiOff = mid;
+                continue;
+            }
             if (fSample > frame) { hiOff = fOff; continue; }
             if (frame < fSample + fLen)
             {
@@ -982,6 +995,13 @@ public sealed class FlacDecoder : IAudioDecoder
         _blockLen = 0;
         _blockPos = 0;
         return true;
+    }
+
+    private bool ChargeFailure(int blockSize)
+    {
+        FramesFailed++;
+        _searchAllowance -= blockSize;
+        return _searchAllowance >= 0;
     }
 
     private bool Probe(long from, long limit, out long frameOffset, out long sample, out int length)
@@ -1008,14 +1028,25 @@ public sealed class FlacDecoder : IAudioDecoder
             avail = io.Available;
             var span = io.Peek(avail);
             if ((span[1] & 0xFE) != 0xF8) { io.Consume(1); continue; }
+            if (FlacFrameHeaderParser.Parse(span, out var seen) == FlacHeaderStatus.Invalid) { io.Consume(1); continue; }
             FlacFrameStatus st;
             FlacFrameHeader h;
             int used;
             try { st = _fd.Decode(span, out h, out used); }
-            catch (AudioFormatException) { io.Consume(1); continue; }
+            catch (AudioFormatException)
+            {
+                if (!ChargeFailure(seen.BlockSize)) return false;
+                io.Consume(1);
+                continue;
+            }
             if (st == FlacFrameStatus.NeedMore)
             {
-                if (io.Eof) { io.Consume(1); continue; }
+                if (io.Eof)
+                {
+                    if (!ChargeFailure(seen.BlockSize)) return false;
+                    io.Consume(1);
+                    continue;
+                }
                 io.Fill();
                 continue;
             }
