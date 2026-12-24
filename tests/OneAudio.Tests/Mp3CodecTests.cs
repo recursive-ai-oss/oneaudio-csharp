@@ -33,8 +33,8 @@ internal sealed class Mp3FrameSource : IPacketSource
     }
 
     public CodecId Codec => CodecId.Mp3;
-    public long LengthFrames { get; private set; }
-    public int PrimingFrames { get; private set; }
+    public long LengthFrames { get; set; }
+    public int PrimingFrames { get; set; }
     public int SampleRate { get; private set; }
     public bool CanSeek => true;
 

@@ -63,6 +63,11 @@ namespace OneAudio.Mp3
         private long _dropped, _tail;     // sample frames trimmed by DiscardEndFrames, before and at the end of the buffered frame
         private SourceSeek _landing;
         private bool _disposed;
+        private const int FarPriming = 64; // frames
+
+        /// <summary>Frames decoded: the measure of work tests hold reading to.</summary>
+        internal long FramesDecoded { get; private set; }
+
 
         public Mp3PacketDecoder(IPacketSource packets, AudioLimits limits)
         {
@@ -85,6 +90,9 @@ namespace OneAudio.Mp3
             _prime = ToOutput(Math.Max(0, packets.PrimingFrames));
             _skip = _prime;
             _length = packets.LengthFrames < 0 ? -1 : ToOutput(packets.LengthFrames);
+
+            // As for AAC: an edit list that cuts away far more than it keeps is sought past, not decoded.
+            if (_prime > FarPriming * (long)_spf && _length >= 0 && _length < _prime && _src.CanSeek) Seek(0);
         }
 
         public AudioFormat Format { get; }
@@ -167,6 +175,7 @@ namespace OneAudio.Mp3
             }
 
             _framesLeft--;
+            FramesDecoded++;
             // DiscardEndFrames trims the end of the packet's audio, which may reach back over several frames.
             long after = (long)_framesLeft * _spf;
             int keep = (int)Math.Clamp(_spf - Math.Max(0, ToOutput(_discardEnd) - after), 0, _spf);

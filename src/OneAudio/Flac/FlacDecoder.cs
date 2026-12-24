@@ -596,17 +596,18 @@ public sealed class FlacDecoder : IAudioDecoder
                 // Audio past the declared sample count (possible only in a damaged stream) is not delivered.
                 if (!_positionFromHeader && _si.TotalSamples > 0 && start - _linkBase >= _si.TotalSamples) { _ended = true; return false; }
                 _limits.CheckPacketBytes(pkt.Data.Length);
-                // A frame a seek passes over needs no decoding: its packet's header says how long it is, and frames
+                // A frame a seek passes over, or one the container cuts away whole, needs no decoding: its packet's header says how long it is, and frames
                 // do not depend on each other. Not after lost pages, where the numbering still has to be followed.
-                if (discardBelow > 0 && _ogg is not { PacketFollowsGap: true }
+                if ((discardBelow > 0 || pkt.DiscardEndFrames > 0) && _ogg is not { PacketFollowsGap: true }
                     && FlacFrameHeaderParser.Parse(pkt.Data, out h) == FlacHeaderStatus.Ok && h.BlockSize <= _si.MaxBlockSize)
                 {
                     long at = _positionFromHeader ? _linkBase + HeaderSample(h) : start;
-                    if (at + h.BlockSize <= discardBelow)
+                    if (at + h.BlockSize <= discardBelow || pkt.DiscardEndFrames >= h.BlockSize)
                     {
                         _positionFromHeader = false;
                         _blockStart = at;
                         _blockLen = h.BlockSize;
+                        _blockDiscard = pkt.DiscardEndFrames;
                         _previous = h;
                         _hasPrevious = true;
                         return true;

@@ -41,6 +41,44 @@ public class FlacSeekWorkTests
         Assert.Equal(all.AsSpan((int)target, n), got.AsSpan(0, n));
     }
 
+    // The identification header, then one packet a frame; all after the first <paramref name="kept"/> are cut away whole.
+    private sealed class CutAway(List<byte[]> packets, int kept) : IPacketSource
+    {
+        private int _next = -1;
+
+        public CodecId Codec => CodecId.Flac;
+        public long LengthFrames => -1;
+        public bool CanSeek => false;
+
+        public bool TryReadPacket(out PacketView packet)
+        {
+            packet = default;
+            if (++_next >= packets.Count) return false;
+            packet = new PacketView(packets[_next], -1, _next == 0, 0, Block, _next <= kept ? 0 : Block);
+            return true;
+        }
+
+        public void SeekToFrame(long frame, out long startFrame) => throw new NotSupportedException();
+
+        public void Dispose() { }
+    }
+
+    [Fact]
+    public void FramesTheContainerCutsAwayAreNotDecoded()
+    {
+        using var encoder = new FlacPacketEncoder(new AudioFormat(8000, 1), new FlacEncoderSettings { BlockSize = Block });
+        List<byte[]> packets = [encoder.GetOggIdentificationPacket()];
+        for (int i = 0; i < 100; i++)
+        {
+            encoder.WriteInteger(new int[Block]);
+            while (encoder.TryReadPacket(out var packet)) packets.Add(packet.Data.ToArray());
+        }
+        using var d = (FlacDecoder)new AudioCodecRegistry().AddFlac().GetCodec(CodecId.Flac)
+            .CreateDecoder(new CutAway(packets, kept: 3), AudioLimits.Default);
+        Assert.Equal(3 * Block, FlacFixtures.DecodeAll(d).Length);
+        Assert.InRange(d.FramesDecoded, 3, 4);
+    }
+
     [Theory]
     [InlineData(0, false)]
     [InlineData(700, false)]

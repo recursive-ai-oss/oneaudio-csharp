@@ -1,0 +1,100 @@
+using OneAudio.Opus;
+using Xunit;
+
+namespace OneAudio.Tests;
+
+/// <summary>Packets whose sound a link's positions cut away are not decoded.</summary>
+public class OpusDiscardedWorkTests
+{
+    private const int Frame = 960, Packets = 200;
+
+    private static readonly List<byte[]> Audio =
+        [.. Enumerable.Range(0, Packets).Select(i => OpusDecoderTests.RandomPacket(0xF8, 90, 500 + i))];
+
+    // One link with all its audio on the last page, or a page after every 50 packets before it.
+    private static byte[] Link(uint serial, int preSkip, long end, bool onePage = true)
+    {
+        List<byte[]> packets = [ListPacketSource.Head(1, preSkip), ListPacketSource.Tags(), .. Audio];
+        List<long> granules = [0, 0, .. Enumerable.Range(1, Packets).Select(i => (long)i * Frame)];
+        granules[^1] = end;
+        HashSet<int> breaks = onePage ? [1] : [1, 51, 101, 151];
+        return new OggBuilder().AddStream(serial, packets, granules, maxBody: 1 << 20, pageBreakAfter: breaks).ToArray();
+    }
+
+    private static (float[] Sound, long Decoded) Read(byte[] file, bool seekable)
+    {
+        using var d = (OpusStreamDecoder)AudioDecoder.Open(
+            seekable ? new MemoryStream(file) : new OggTestFiles.ForwardOnly(file), new AudioCodecRegistry().AddOgg().AddOpus());
+        return (OggTestFiles.ReadToEnd(d), d.PacketsDecoded);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void LinksThatGiveOutNothingAreNotDecoded(bool seekable)
+    {
+        byte[] file = [.. Enumerable.Range(1, 10).SelectMany(i => Link((uint)i, 312, 312))];
+        var (sound, decoded) = Read(file, seekable);
+        Assert.Empty(sound);
+        Assert.Equal(0, decoded);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void PacketsPastTheEndOfALinkAreNotDecoded(bool seekable)
+    {
+        var (all, _) = Read(Link(1, 312, Packets * Frame), seekable);
+        var (sound, decoded) = Read(Link(1, 312, 312 + 1000), seekable);
+        Assert.Equal(all[..1000], sound);
+        Assert.Equal(2, decoded);
+    }
+
+    // As Opus in MP4 gives it: every packet from the one that reaches the end on states that end.
+    private sealed class Ending(long end) : IPacketSource
+    {
+        private readonly List<byte[]> _packets = [ListPacketSource.Head(1, 312), ListPacketSource.Tags(), .. Audio];
+        private int _next;
+
+        public CodecId Codec => CodecId.Opus;
+        public long LengthFrames => -1;
+        public bool CanSeek => false;
+
+        public bool TryReadPacket(out PacketView packet)
+        {
+            packet = default;
+            if (_next >= _packets.Count) return false;
+            bool header = _next < 2;
+            long at = (long)(_next - 1) * Frame;
+            packet = new PacketView(_packets[_next++], !header && at > end ? end : -1, header);
+            return true;
+        }
+
+        public void SeekToFrame(long frame, out long startFrame) => throw new NotSupportedException();
+
+        public void Dispose() { }
+    }
+
+    [Fact]
+    public void PacketsPastTheEndAnotherContainerStatesAreNotDecoded()
+    {
+        using var d = (OpusStreamDecoder)new AudioCodecRegistry().AddOpus().GetCodec(CodecId.Opus)
+            .CreateDecoder(new Ending(312 + 1000), AudioLimits.Default);
+        Assert.Equal(1000, OggTestFiles.ReadToEnd(d).Length);
+        Assert.InRange(d.PacketsDecoded, 2, 3);
+    }
+
+    // The pre-skip reaches far into the link and leaves little: only the run-up of 80 ms before it is decoded.
+    [Fact]
+    public void APreSkipThatLeavesLittleIsNotDecodedInFull()
+    {
+        const int PreSkip = 65000;
+        var (sound, decoded) = Read(Link(1, PreSkip, PreSkip + 100), seekable: true);
+        Assert.Equal(100, sound.Length);
+        Assert.InRange(decoded, 4, 6);
+
+        // The same start with much sound after it is decoded from the first packet, as ever.
+        var (_, whole) = Read(Link(1, PreSkip, Packets * Frame, onePage: false), seekable: true);
+        Assert.Equal(Packets, whole);
+    }
+}

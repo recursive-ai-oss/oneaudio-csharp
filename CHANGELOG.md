@@ -7,6 +7,9 @@ versions follow [Semantic Versioning](https://semver.org/) once 1.0.0 is release
 
 ### Fixed
 
+- **Sound that a file cuts away was decoded in full**, in 1.11.0 and earlier, so that a small crafted file could cost much
+  work and give out little or nothing: Opus links and tails cut by their positions, AAC and MP3 cut by an edit list far
+  longer than what it keeps, and FLAC frames a container cuts away whole.
 - **A crafted MP4 file whose sample table points many large samples at the same bytes** could be read many times over, in
   1.11.0 and earlier. Reading it now fails with `AudioFormatException`.
 - **Seeking in a FLAC file could decode everything before the target** when the file does not state its length (some

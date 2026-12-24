@@ -152,6 +152,7 @@ public sealed class OpusStreamDecoder : IAudioDecoder
     private bool _tagsDue;       // forward-only: a new link has had its OpusHead, and OpusTags must come next
     private bool _disposed;
     private long _silence;       // frames of silence still to deliver in place of lost pages
+    private long _statedEnd = -1; // the end position the previous packet came with, -1 when none
     private long _filled;        // silence inserted since the link or seek began
     private SourceSeek _landing;
     private const int ShortestFrame = 120; // 2.5 ms at 48 kHz; every Opus packet is a multiple of it
@@ -269,6 +270,9 @@ public sealed class OpusStreamDecoder : IAudioDecoder
         _format = new AudioFormat(48000, _channels, _mask, NativeSampleType.Lossy, 0);
     }
 
+    /// <summary>Packets decoded: the measure of work tests hold reading to.</summary>
+    internal long PacketsDecoded { get; private set; }
+
     /// <inheritdoc />
     public AudioFormat Format => _format;
 
@@ -351,6 +355,7 @@ public sealed class OpusStreamDecoder : IAudioDecoder
     private void SetupLink()
     {
         _granule = 0;
+        _statedEnd = -1;
         _discardUntil = _head.PreSkip;
         // RFC 7845 section 5.2: gain is a Q7.8 dB value applied to the output.
         _gain = _head.OutputGainQ8 == 0 ? 1f : (float)Math.Pow(10.0, _head.OutputGainQ8 / (20.0 * 256.0));
@@ -456,6 +461,7 @@ public sealed class OpusStreamDecoder : IAudioDecoder
         _bufPos = _bufCount = 0;
         _silence = _filled = 0;
         _granule = 0;
+        _statedEnd = -1;
         _discardUntil = target;
         // A start of 0 means the first packet is decoded from the link start; otherwise the container reports the
         // position at the end of the first packet it returns, which we decode only to prime the decoder.
@@ -520,7 +526,11 @@ public sealed class OpusStreamDecoder : IAudioDecoder
                 if (_silence > 0) return true;
                 continue;
             }
-            int n = DecodePacket(p.Data);
+            // A packet none of whose sound can be given out is only counted.
+            int length = (int)DurationOf(p.Data);
+            bool decode = length == 0 || !IsDiscarded(length, p.EndFrame);
+            int n = decode ? DecodePacket(p.Data) : length;
+            if (decode) PacketsDecoded++;
             long g1 = _granule + n;
             if (_seeked)
             {
@@ -555,7 +565,9 @@ public sealed class OpusStreamDecoder : IAudioDecoder
             }
             // PacketView.DiscardEndFrames: a container-declared trim of this packet's tail (the granule clock still advances by n).
             end = (int)Math.Max(0, end - (long)p.DiscardEndFrames);
+            if (!decode) end = 0;
             _granule = g1;
+            _statedEnd = p.EndFrame;
             long keepFrom = Math.Clamp(Math.Max(_head.PreSkip, _discardUntil) - g0, 0, n);
             if (keepFrom >= end)
             {
@@ -567,6 +579,31 @@ public sealed class OpusStreamDecoder : IAudioDecoder
             return true;
         }
         return false;
+    }
+
+    // Whether the packet about to be read, of this many samples, can be left undecoded. A link's positions can cut away
+    // far more than it gives out; decoding all that would let a small file ask for any amount of work for no sound.
+    private bool IsDiscarded(int length, long endFrame)
+    {
+        // Another container states the end with every packet from the one that reaches it on (Opus in MP4).
+        if (_ogg is null) return endFrame >= 0 && endFrame == _statedEnd && _granule >= endFrame - _startOffset;
+        if (_seeked) return false;
+
+        // Where the link's sound ends, in samples from the link start: known from its last page, which a seekable
+        // file has shown at open.
+        long final = _ogg.StreamEndGranule;
+        long endOfSound = final >= 0 ? final - (_startKnown ? _startOffset : 0) : long.MaxValue;
+        long whole = _ogg.CanSeek && _startKnown ? _ogg.GetLink(_activeLink).LengthFrames - _startOffset : long.MaxValue;
+        long keep = Math.Max(_head.PreSkip, _discardUntil);
+
+        // Past the end of the link: the next link starts its decoders afresh.
+        if (_granule >= endOfSound || Math.Min(endOfSound, whole) <= _head.PreSkip) return true;
+
+        // Before the start of a link whose sound is shorter than what is dropped ahead of it: only the run-up the decoder
+        // needs is decoded (RFC 7845 section 4.6). The pre-skip of a sound file is far shorter than that run-up.
+        long sound = Math.Min(endOfSound, whole);
+        return _discardUntil <= _head.PreSkip && sound != long.MaxValue && sound - keep < keep
+            && _granule + length + SeekPreRoll <= keep;
     }
 
     // The first packet after lost pages. The page's position and the durations of the packets on it say where this one

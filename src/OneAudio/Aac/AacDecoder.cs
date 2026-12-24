@@ -69,6 +69,7 @@ public sealed class AacDecoder : IAudioDecoder
 {
     private const int CoreFrame = AacFrameDecoder.FrameSize;
     private const int ProbeUnits = 256;
+    private const int FarPriming = 64;  // access units
     private const int SbrPreroll = 3;   // extra frames decoded after a seek to settle the SBR filter banks and envelopes
     // Parametric stereo sends its settings only now and then (every 21 access units in streams seen), nothing of it can be
     // applied before they arrive, and parameters coded as differences in time need a further interval to come right.
@@ -98,6 +99,7 @@ public sealed class AacDecoder : IAudioDecoder
     private int _tail;                   // frames the current packet is dropping from its end
     private long _frameIndex;            // index of the next packet's access unit, counted from the start of the media
     private bool _disposed;
+    private long _decodedUnits;
     private SourceSeek _landing;
 
     // packets read while probing for SBR, replayed before the source is read again
@@ -177,6 +179,9 @@ public sealed class AacDecoder : IAudioDecoder
             long len = packets.LengthFrames;
             _length = len < 0 ? -1 : ToOutput(len);
             _skip = _prime;
+            // An edit list can cut away far more than it keeps. Go to the start as a seek does, rather than decode all
+            // of that for so little sound; the priming of a sound file is far shorter than this.
+            if (_prime > FarPriming * (long)_frame && _length >= 0 && _length < _prime && packets.CanSeek) Seek(0);
         }
         catch
         {
@@ -296,6 +301,9 @@ public sealed class AacDecoder : IAudioDecoder
     /// <inheritdoc />
     public int ReadInteger(Span<int> destination) => throw new NotSupportedException("AAC is a lossy format; use Read.");
 
+    /// <summary>Access units decoded: the measure of work tests hold reading to.</summary>
+    internal long UnitsDecoded => _decodedUnits;
+
     /// <inheritdoc />
     public int Read(Span<float> destination)
     {
@@ -354,6 +362,7 @@ public sealed class AacDecoder : IAudioDecoder
         if (damaged && !ConcealErrors) throw new AudioFormatException("The stream is damaged between frames.");
         if (!more) return false;
         long index = _frameIndex++;
+        _decodedUnits++;
         bool decoded = false;
         if (data.Length == 0)
         {
