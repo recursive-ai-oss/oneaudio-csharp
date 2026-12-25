@@ -21,7 +21,8 @@ public interface IAudioDeviceBackend
 
     /// <summary>
     /// True when the backend itself calls <see cref="IDeviceEngine.NotifyDefaultChanged"/> and <see cref="IDeviceEngine.NotifyDevicesChanged"/>;
-    /// otherwise a stream following the default polls <see cref="GetDefault"/> about once a second.
+    /// otherwise a stream following the default polls <see cref="GetDefault"/> about once a second while it runs, and when it
+    /// is resumed: a suspended device wakes nothing.
     /// </summary>
     bool NotifiesDeviceChanges { get; }
 

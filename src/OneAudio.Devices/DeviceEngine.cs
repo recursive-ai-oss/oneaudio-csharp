@@ -7,6 +7,7 @@ namespace OneAudio.Devices;
 /// <summary>
 /// Everything a device does apart from talking to the operating system: the render and capture hand-over, limiting, counters, the played-peak
 /// bookkeeping, and the supervisor that reopens a lost device, follows the default device and keeps time while no device is open.
+/// While the device is suspended the supervisor blocks until a control call or a notification signals it.
 /// <see cref="AudioOutputDevice"/> and <see cref="AudioInputDevice"/> are thin faces over it.
 /// <para>
 /// Threads: the stream's own real-time thread runs <see cref="Render"/>/<see cref="Capture"/> and takes no lock. One supervisor thread (none for a
@@ -59,6 +60,7 @@ internal sealed class DeviceEngine : IDeviceEngine, IDisposable
     private string? _requestedId;
     private string? _lastError;
     private long _nextRetry;
+    private long _supervisorRounds;
     private long _nextDefaultPoll;
     private long _silentOrigin;
     private long _silentPaced;
@@ -154,6 +156,9 @@ internal sealed class DeviceEngine : IDeviceEngine, IDisposable
     public bool IsManual => _backend.IsManual;
 
     public bool HasSupervisorThread => _thread is not null;
+
+    /// <summary>How many rounds the supervisor thread has made, for tests.</summary>
+    internal long SupervisorRounds => Interlocked.Read(ref _supervisorRounds);
 
     public bool IsUserSuspended => Volatile.Read(ref _userSuspended);
 
@@ -435,6 +440,7 @@ internal sealed class DeviceEngine : IDeviceEngine, IDisposable
     {
         Volatile.Write(ref _lostReason, reason);
         Volatile.Write(ref _pendingLost, 1);
+        _wake.Set();
     }
 
     public void NotifyXrun(int frames)
@@ -467,7 +473,11 @@ internal sealed class DeviceEngine : IDeviceEngine, IDisposable
         }
     }
 
-    public void NotifyDefaultChanged() => Volatile.Write(ref _pendingDefault, 1);
+    public void NotifyDefaultChanged()
+    {
+        Volatile.Write(ref _pendingDefault, 1);
+        _wake.Set();
+    }
 
     public void NotifyDevicesChanged() => AudioDevices.RaiseDevicesChanged();
 
@@ -481,6 +491,8 @@ internal sealed class DeviceEngine : IDeviceEngine, IDisposable
         {
             Interlocked.Increment(ref _interruptEnded);
         }
+
+        _wake.Set();
     }
 
     // ------------------------------------------------------------------ counters
@@ -610,6 +622,9 @@ internal sealed class DeviceEngine : IDeviceEngine, IDisposable
             _stream?.Pause();
             FoldLocked();
         }
+
+        // To deal with what came in before the pause, and then to block.
+        _wake.Set();
     }
 
     public bool Discard()
@@ -683,6 +698,8 @@ internal sealed class DeviceEngine : IDeviceEngine, IDisposable
             _silentPaced = 0;
             StartStreamLocked();
         }
+
+        _wake.Set();
     }
 
     public void Select(string? deviceId)
@@ -793,7 +810,7 @@ internal sealed class DeviceEngine : IDeviceEngine, IDisposable
             CloseStreamLocked();
         }
 
-        _wake.Dispose();
+        // _wake is not disposed: a notification may still be on its way, and it holds no operating system handle.
     }
 
     // ------------------------------------------------------------------ supervisor
@@ -802,14 +819,39 @@ internal sealed class DeviceEngine : IDeviceEngine, IDisposable
     {
         while (Volatile.Read(ref _disposed) == 0)
         {
+            // Reset before looking: whatever is signalled from here on ends the wait below.
+            _wake.Reset();
+            Interlocked.Increment(ref _supervisorRounds);
             TickAndDispatch();
             if (Volatile.Read(ref _disposed) != 0)
             {
                 break;
             }
 
-            _wake.Wait(TickMilliseconds);
-            _wake.Reset();
+            _wake.Wait(IdleMilliseconds());
+        }
+    }
+
+    /// <summary>How long the supervisor may wait if nothing signals it.</summary>
+    private int IdleMilliseconds()
+    {
+        lock (_lifecycle)
+        {
+            // Suspended, nothing moves until Resume or a notification. A backend that must be asked for the default device
+            // is asked when the device resumes, which is when it matters.
+            if (_userSuspended || _systemSuspended)
+            {
+                return Timeout.Infinite;
+            }
+
+            // With no input device there is only the next attempt to open one; an output also has its silence to pace.
+            if (_stream is null && _direction == DeviceDirection.Input)
+            {
+                long left = _nextRetry - Stopwatch.GetTimestamp();
+                return (int)Math.Clamp(left * 1000 / Stopwatch.Frequency, TickMilliseconds, 500);
+            }
+
+            return TickMilliseconds;
         }
     }
 

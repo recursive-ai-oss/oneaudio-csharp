@@ -12,6 +12,10 @@ versions follow [Semantic Versioning](https://semver.org/) once 1.0.0 is release
 
 ### Fixed
 
+- **A suspended device no longer wakes its thread every 5 ms.** While suspended, by the program or the system, the thread
+  blocks until `Resume`, `SelectDevice`, `Dispose` or a notification from the backend. A backend that cannot notify a change
+  of the default device (ALSA, AAudio) is asked when the device resumes. An input with no device to open wakes only to try
+  again.
 - **Android: opening sound off the main thread could stall the app for a minute or more.** .NET 10 for Android (seen with
   CoreCLR) resolves each imported system function first used on another thread by way of the main thread, and waits seconds for
   each when the main thread is blocked, for instance on the thread that is opening the stream (dotnet/android issue 12826).
