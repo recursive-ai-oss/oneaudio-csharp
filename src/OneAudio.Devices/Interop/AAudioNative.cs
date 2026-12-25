@@ -4,11 +4,15 @@ using System.Runtime.InteropServices;
 namespace OneAudio.Devices.Interop;
 
 /// <summary>
-/// The AAudio calls the Android backend uses (Android NDK reference, "Audio" module; API level 26 or later). The library is loaded lazily, so a
-/// system without it just has no devices. Calls added after level 26 (usage, content type, input preset, MMAP query) are looked up by name and
-/// are optional.
+/// The AAudio calls the Android backend uses (Android NDK reference, "Audio" module; API level 26 or later). The library is loaded on first use, so
+/// a system without it just has no devices. Calls added after level 26 (usage, content type, input preset, MMAP query) are optional.
 /// </summary>
-internal static unsafe partial class AAudioNative
+/// <remarks>
+/// Every function is looked up by name and called through its address; none is imported. .NET for Android (seen with .NET 10 on CoreCLR)
+/// resolves an import of a system library first used off the main thread by way of the main thread, and waits seconds for each function when
+/// that thread is blocked, for instance on the thread that is opening the stream (dotnet/android issue 12826).
+/// </remarks>
+internal static unsafe class AAudioNative
 {
     private const string Lib = "libaaudio.so";
 
@@ -40,56 +44,86 @@ internal static unsafe partial class AAudioNative
     /// <summary>CLOCK_MONOTONIC, the clock <c>AAudioStream_getTimestamp</c> reports against.</summary>
     public const int ClockMonotonic = 1;
 
-    private static nint s_lib;
-    private static nint s_setUsage;
-    private static nint s_setContentType;
-    private static nint s_setInputPreset;
-    private static nint s_isMmapUsed;
+    private static readonly nint Library = NativeLibrary.TryLoad(Lib, out nint library) ? library : 0; // kept for the life of the process
 
-    /// <summary>Whether libaaudio can be loaded here. Checked once.</summary>
-    public static bool IsPresent { get; } = Probe();
+    private static readonly nint PCreateStreamBuilder = Find(Library, "AAudio_createStreamBuilder");
+    private static readonly nint PBuilderDelete = Find(Library, "AAudioStreamBuilder_delete");
+    private static readonly nint PSetDeviceId = Find(Library, "AAudioStreamBuilder_setDeviceId");
+    private static readonly nint PSetDirection = Find(Library, "AAudioStreamBuilder_setDirection");
+    private static readonly nint PSetFormat = Find(Library, "AAudioStreamBuilder_setFormat");
+    private static readonly nint PSetChannelCount = Find(Library, "AAudioStreamBuilder_setChannelCount");
+    private static readonly nint PSetSampleRate = Find(Library, "AAudioStreamBuilder_setSampleRate");
+    private static readonly nint PSetSharingMode = Find(Library, "AAudioStreamBuilder_setSharingMode");
+    private static readonly nint PSetPerformanceMode = Find(Library, "AAudioStreamBuilder_setPerformanceMode");
+    private static readonly nint PSetBufferCapacity = Find(Library, "AAudioStreamBuilder_setBufferCapacityInFrames");
+    private static readonly nint POpenStream = Find(Library, "AAudioStreamBuilder_openStream");
+    private static readonly nint PClose = Find(Library, "AAudioStream_close");
+    private static readonly nint PRequestStart = Find(Library, "AAudioStream_requestStart");
+    private static readonly nint PRequestPause = Find(Library, "AAudioStream_requestPause");
+    private static readonly nint PRequestFlush = Find(Library, "AAudioStream_requestFlush");
+    private static readonly nint PRequestStop = Find(Library, "AAudioStream_requestStop");
+    private static readonly nint PGetState = Find(Library, "AAudioStream_getState");
+    private static readonly nint PWaitForStateChange = Find(Library, "AAudioStream_waitForStateChange");
+    private static readonly nint PGetSampleRate = Find(Library, "AAudioStream_getSampleRate");
+    private static readonly nint PGetChannelCount = Find(Library, "AAudioStream_getChannelCount");
+    private static readonly nint PGetDeviceId = Find(Library, "AAudioStream_getDeviceId");
+    private static readonly nint PGetFramesPerBurst = Find(Library, "AAudioStream_getFramesPerBurst");
+    private static readonly nint PGetBufferSize = Find(Library, "AAudioStream_getBufferSizeInFrames");
+    private static readonly nint PGetBufferCapacity = Find(Library, "AAudioStream_getBufferCapacityInFrames");
+    private static readonly nint PSetBufferSize = Find(Library, "AAudioStream_setBufferSizeInFrames");
+    private static readonly nint PGetFramesWritten = Find(Library, "AAudioStream_getFramesWritten");
+    private static readonly nint PGetFramesRead = Find(Library, "AAudioStream_getFramesRead");
+    private static readonly nint PGetXRunCount = Find(Library, "AAudioStream_getXRunCount");
+    private static readonly nint PGetTimestamp = Find(Library, "AAudioStream_getTimestamp");
+    private static readonly nint PNativeWrite = Find(Library, "AAudioStream_write");
+    private static readonly nint PNativeRead = Find(Library, "AAudioStream_read");
 
-    private static bool Probe()
-    {
-        if (!NativeLibrary.TryLoad(Lib, out nint lib))
-        {
-            return false;
-        }
+    private static readonly nint PSetUsage = Find(Library, "AAudioStreamBuilder_setUsage"); // optional
+    private static readonly nint PSetContentType = Find(Library, "AAudioStreamBuilder_setContentType"); // optional
+    private static readonly nint PSetInputPreset = Find(Library, "AAudioStreamBuilder_setInputPreset"); // optional
+    private static readonly nint PIsMMapUsed = Find(Library, "AAudioStream_isMMapUsed"); // optional
 
-        s_lib = lib; // kept for the life of the process: the optional entry points below point into it
-        _ = NativeLibrary.TryGetExport(lib, "AAudioStreamBuilder_setUsage", out s_setUsage);
-        _ = NativeLibrary.TryGetExport(lib, "AAudioStreamBuilder_setContentType", out s_setContentType);
-        _ = NativeLibrary.TryGetExport(lib, "AAudioStreamBuilder_setInputPreset", out s_setInputPreset);
-        _ = NativeLibrary.TryGetExport(lib, "AAudioStream_isMMapUsed", out s_isMmapUsed);
-        return s_lib != 0;
-    }
+    private static readonly nint PSetPriority = Find(NativeLibrary.TryLoad("libc.so", out nint libc) ? libc : 0, "setpriority"); // optional
+
+    /// <summary>Whether libaaudio can be loaded here and has the calls of API level 26. Checked once.</summary>
+    public static bool IsPresent { get; } =
+        PCreateStreamBuilder != 0 && PBuilderDelete != 0 && PSetDeviceId != 0 && PSetDirection != 0 &&
+        PSetFormat != 0 && PSetChannelCount != 0 && PSetSampleRate != 0 && PSetSharingMode != 0 &&
+        PSetPerformanceMode != 0 && PSetBufferCapacity != 0 && POpenStream != 0 && PClose != 0 &&
+        PRequestStart != 0 && PRequestPause != 0 && PRequestFlush != 0 && PRequestStop != 0 &&
+        PGetState != 0 && PWaitForStateChange != 0 && PGetSampleRate != 0 && PGetChannelCount != 0 &&
+        PGetDeviceId != 0 && PGetFramesPerBurst != 0 && PGetBufferSize != 0 && PGetBufferCapacity != 0 &&
+        PSetBufferSize != 0 && PGetFramesWritten != 0 && PGetFramesRead != 0 && PGetXRunCount != 0 &&
+        PGetTimestamp != 0 && PNativeWrite != 0 && PNativeRead != 0;
+
+    private static nint Find(nint library, string name) => library != 0 && NativeLibrary.TryGetExport(library, name, out nint address) ? address : 0;
 
     /// <summary>Usage and content type (API level 28). Older systems keep their default, which is fine.</summary>
     public static void TrySetUsage(nint builder, int usage, int contentType)
     {
-        if (s_setUsage != 0)
+        if (PSetUsage != 0)
         {
-            ((delegate* unmanaged<nint, int, void>)s_setUsage)(builder, usage);
+            ((delegate* unmanaged<nint, int, void>)PSetUsage)(builder, usage);
         }
 
-        if (s_setContentType != 0)
+        if (PSetContentType != 0)
         {
-            ((delegate* unmanaged<nint, int, void>)s_setContentType)(builder, contentType);
+            ((delegate* unmanaged<nint, int, void>)PSetContentType)(builder, contentType);
         }
     }
 
     /// <summary>The capture preset (API level 28).</summary>
     public static void TrySetInputPreset(nint builder, int preset)
     {
-        if (s_setInputPreset != 0)
+        if (PSetInputPreset != 0)
         {
-            ((delegate* unmanaged<nint, int, void>)s_setInputPreset)(builder, preset);
+            ((delegate* unmanaged<nint, int, void>)PSetInputPreset)(builder, preset);
         }
     }
 
     /// <summary>Whether the stream runs on the low-latency MMAP path; false when the system cannot say.</summary>
     public static bool IsMMapUsed(nint stream) =>
-        s_isMmapUsed != 0 && ((delegate* unmanaged<nint, byte>)s_isMmapUsed)(stream) != 0;
+        PIsMMapUsed != 0 && ((delegate* unmanaged<nint, byte>)PIsMMapUsed)(stream) != 0;
 
     /// <summary>The monotonic clock in nanoseconds, the same clock as <c>CLOCK_MONOTONIC</c> on Linux and Android.</summary>
     public static long MonotonicNanoseconds()
@@ -98,92 +132,119 @@ internal static unsafe partial class AAudioNative
         return Stopwatch.Frequency == 1_000_000_000 ? ticks : (long)(ticks * (1_000_000_000.0 / Stopwatch.Frequency));
     }
 
-    [LibraryImport(Lib, EntryPoint = "AAudio_createStreamBuilder")]
-    public static partial int CreateStreamBuilder(out nint builder);
+    public static int CreateStreamBuilder(out nint builder)
+    {
+        fixed (nint* builderAddress = &builder)
+        {
+            return ((delegate* unmanaged<nint*, int>)PCreateStreamBuilder)(builderAddress);
+        }
+    }
 
-    [LibraryImport(Lib, EntryPoint = "AAudioStreamBuilder_delete")]
-    public static partial int BuilderDelete(nint builder);
+    public static int BuilderDelete(nint builder) =>
+        ((delegate* unmanaged<nint, int>)PBuilderDelete)(builder);
 
-    [LibraryImport(Lib, EntryPoint = "AAudioStreamBuilder_setDeviceId")]
-    public static partial void SetDeviceId(nint builder, int id);
+    public static void SetDeviceId(nint builder, int id) =>
+        ((delegate* unmanaged<nint, int, void>)PSetDeviceId)(builder, id);
 
-    [LibraryImport(Lib, EntryPoint = "AAudioStreamBuilder_setDirection")]
-    public static partial void SetDirection(nint builder, int direction);
+    public static void SetDirection(nint builder, int direction) =>
+        ((delegate* unmanaged<nint, int, void>)PSetDirection)(builder, direction);
 
-    [LibraryImport(Lib, EntryPoint = "AAudioStreamBuilder_setFormat")]
-    public static partial void SetFormat(nint builder, int format);
+    public static void SetFormat(nint builder, int format) =>
+        ((delegate* unmanaged<nint, int, void>)PSetFormat)(builder, format);
 
-    [LibraryImport(Lib, EntryPoint = "AAudioStreamBuilder_setChannelCount")]
-    public static partial void SetChannelCount(nint builder, int channels);
+    public static void SetChannelCount(nint builder, int channels) =>
+        ((delegate* unmanaged<nint, int, void>)PSetChannelCount)(builder, channels);
 
-    [LibraryImport(Lib, EntryPoint = "AAudioStreamBuilder_setSampleRate")]
-    public static partial void SetSampleRate(nint builder, int rate);
+    public static void SetSampleRate(nint builder, int rate) =>
+        ((delegate* unmanaged<nint, int, void>)PSetSampleRate)(builder, rate);
 
-    [LibraryImport(Lib, EntryPoint = "AAudioStreamBuilder_setSharingMode")]
-    public static partial void SetSharingMode(nint builder, int mode);
+    public static void SetSharingMode(nint builder, int mode) =>
+        ((delegate* unmanaged<nint, int, void>)PSetSharingMode)(builder, mode);
 
-    [LibraryImport(Lib, EntryPoint = "AAudioStreamBuilder_setPerformanceMode")]
-    public static partial void SetPerformanceMode(nint builder, int mode);
+    public static void SetPerformanceMode(nint builder, int mode) =>
+        ((delegate* unmanaged<nint, int, void>)PSetPerformanceMode)(builder, mode);
 
-    [LibraryImport(Lib, EntryPoint = "AAudioStreamBuilder_setBufferCapacityInFrames")]
-    public static partial void SetBufferCapacity(nint builder, int frames);
+    public static void SetBufferCapacity(nint builder, int frames) =>
+        ((delegate* unmanaged<nint, int, void>)PSetBufferCapacity)(builder, frames);
 
-    [LibraryImport(Lib, EntryPoint = "AAudioStreamBuilder_openStream")]
-    public static partial int OpenStream(nint builder, out nint stream);
+    public static int OpenStream(nint builder, out nint stream)
+    {
+        fixed (nint* streamAddress = &stream)
+        {
+            return ((delegate* unmanaged<nint, nint*, int>)POpenStream)(builder, streamAddress);
+        }
+    }
 
-    [LibraryImport(Lib, EntryPoint = "AAudioStream_close")]
-    public static partial int Close(nint stream);
+    public static int Close(nint stream) =>
+        ((delegate* unmanaged<nint, int>)PClose)(stream);
 
-    [LibraryImport(Lib, EntryPoint = "AAudioStream_requestStart")]
-    public static partial int RequestStart(nint stream);
+    public static int RequestStart(nint stream) =>
+        ((delegate* unmanaged<nint, int>)PRequestStart)(stream);
 
-    [LibraryImport(Lib, EntryPoint = "AAudioStream_requestPause")]
-    public static partial int RequestPause(nint stream);
+    public static int RequestPause(nint stream) =>
+        ((delegate* unmanaged<nint, int>)PRequestPause)(stream);
 
-    [LibraryImport(Lib, EntryPoint = "AAudioStream_requestFlush")]
-    public static partial int RequestFlush(nint stream);
+    public static int RequestFlush(nint stream) =>
+        ((delegate* unmanaged<nint, int>)PRequestFlush)(stream);
 
-    [LibraryImport(Lib, EntryPoint = "AAudioStream_requestStop")]
-    public static partial int RequestStop(nint stream);
+    public static int RequestStop(nint stream) =>
+        ((delegate* unmanaged<nint, int>)PRequestStop)(stream);
 
-    [LibraryImport(Lib, EntryPoint = "AAudioStream_getState")]
-    public static partial int GetState(nint stream);
+    public static int GetState(nint stream) =>
+        ((delegate* unmanaged<nint, int>)PGetState)(stream);
 
-    [LibraryImport(Lib, EntryPoint = "AAudioStream_waitForStateChange")]
-    public static partial int WaitForStateChange(nint stream, int inputState, out int nextState, long timeoutNanoseconds);
+    public static int WaitForStateChange(nint stream, int inputState, out int nextState, long timeoutNanoseconds)
+    {
+        fixed (int* nextStateAddress = &nextState)
+        {
+            return ((delegate* unmanaged<nint, int, int*, long, int>)PWaitForStateChange)(stream, inputState, nextStateAddress, timeoutNanoseconds);
+        }
+    }
 
-    [LibraryImport(Lib, EntryPoint = "AAudioStream_getSampleRate")]
-    public static partial int GetSampleRate(nint stream);
+    public static int GetSampleRate(nint stream) =>
+        ((delegate* unmanaged<nint, int>)PGetSampleRate)(stream);
 
-    [LibraryImport(Lib, EntryPoint = "AAudioStream_getChannelCount")]
-    public static partial int GetChannelCount(nint stream);
+    public static int GetChannelCount(nint stream) =>
+        ((delegate* unmanaged<nint, int>)PGetChannelCount)(stream);
 
-    [LibraryImport(Lib, EntryPoint = "AAudioStream_getDeviceId")]
-    public static partial int GetDeviceId(nint stream);
+    public static int GetDeviceId(nint stream) =>
+        ((delegate* unmanaged<nint, int>)PGetDeviceId)(stream);
 
-    [LibraryImport(Lib, EntryPoint = "AAudioStream_getFramesPerBurst")]
-    public static partial int GetFramesPerBurst(nint stream);
+    public static int GetFramesPerBurst(nint stream) =>
+        ((delegate* unmanaged<nint, int>)PGetFramesPerBurst)(stream);
 
-    [LibraryImport(Lib, EntryPoint = "AAudioStream_getBufferSizeInFrames")]
-    public static partial int GetBufferSize(nint stream);
+    public static int GetBufferSize(nint stream) =>
+        ((delegate* unmanaged<nint, int>)PGetBufferSize)(stream);
 
-    [LibraryImport(Lib, EntryPoint = "AAudioStream_getBufferCapacityInFrames")]
-    public static partial int GetBufferCapacity(nint stream);
+    public static int GetBufferCapacity(nint stream) =>
+        ((delegate* unmanaged<nint, int>)PGetBufferCapacity)(stream);
 
-    [LibraryImport(Lib, EntryPoint = "AAudioStream_setBufferSizeInFrames")]
-    public static partial int SetBufferSize(nint stream, int frames);
+    public static int SetBufferSize(nint stream, int frames) =>
+        ((delegate* unmanaged<nint, int, int>)PSetBufferSize)(stream, frames);
 
-    [LibraryImport(Lib, EntryPoint = "AAudioStream_getFramesWritten")]
-    public static partial long GetFramesWritten(nint stream);
+    public static long GetFramesWritten(nint stream) =>
+        ((delegate* unmanaged<nint, long>)PGetFramesWritten)(stream);
 
-    [LibraryImport(Lib, EntryPoint = "AAudioStream_getFramesRead")]
-    public static partial long GetFramesRead(nint stream);
+    public static long GetFramesRead(nint stream) =>
+        ((delegate* unmanaged<nint, long>)PGetFramesRead)(stream);
 
-    [LibraryImport(Lib, EntryPoint = "AAudioStream_getXRunCount")]
-    public static partial int GetXRunCount(nint stream);
+    public static int GetXRunCount(nint stream) =>
+        ((delegate* unmanaged<nint, int>)PGetXRunCount)(stream);
 
-    [LibraryImport(Lib, EntryPoint = "AAudioStream_getTimestamp")]
-    public static partial int GetTimestamp(nint stream, int clockId, out long framePosition, out long timeNanoseconds);
+    public static int GetTimestamp(nint stream, int clockId, out long framePosition, out long timeNanoseconds)
+    {
+        fixed (long* framePositionAddress = &framePosition)
+        fixed (long* timeNanosecondsAddress = &timeNanoseconds)
+        {
+            return ((delegate* unmanaged<nint, int, long*, long*, int>)PGetTimestamp)(stream, clockId, framePositionAddress, timeNanosecondsAddress);
+        }
+    }
+
+    private static int NativeWrite(nint stream, float* buffer, int frames, long timeoutNanoseconds) =>
+        ((delegate* unmanaged<nint, float*, int, long, int>)PNativeWrite)(stream, buffer, frames, timeoutNanoseconds);
+
+    private static int NativeRead(nint stream, float* buffer, int frames, long timeoutNanoseconds) =>
+        ((delegate* unmanaged<nint, float*, int, long, int>)PNativeRead)(stream, buffer, frames, timeoutNanoseconds);
 
     /// <summary>Writes the whole frames of <paramref name="samples"/>, or as many as fit in the time; returns the frames taken, or an error.</summary>
     public static int Write(nint stream, ReadOnlySpan<float> samples, int channels, long timeoutNanoseconds)
@@ -203,16 +264,13 @@ internal static unsafe partial class AAudioNative
         }
     }
 
-    [LibraryImport(Lib, EntryPoint = "AAudioStream_write")]
-    private static partial int NativeWrite(nint stream, float* buffer, int frames, long timeoutNanoseconds);
-
-    [LibraryImport(Lib, EntryPoint = "AAudioStream_read")]
-    private static partial int NativeRead(nint stream, float* buffer, int frames, long timeoutNanoseconds);
-
-    // setpriority(PRIO_PROCESS, 0, ...) acts on the calling thread on Linux; -16 is Android's priority for audio threads.
-    [LibraryImport("libc", EntryPoint = "setpriority")]
-    private static partial int SetPriority(int which, int who, int priority);
-
     /// <summary>Gives the calling thread the priority of an audio thread, if the system allows it; .NET's thread priorities do nothing here.</summary>
-    public static void RaiseThreadPriority() => _ = SetPriority(0, 0, -16);
+    public static void RaiseThreadPriority()
+    {
+        // setpriority(PRIO_PROCESS, 0, ...) acts on the calling thread on Linux; -16 is Android's priority for audio threads.
+        if (PSetPriority != 0)
+        {
+            _ = ((delegate* unmanaged<int, int, int, int>)PSetPriority)(0, 0, -16);
+        }
+    }
 }

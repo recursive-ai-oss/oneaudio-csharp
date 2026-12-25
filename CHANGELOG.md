@@ -12,6 +12,10 @@ versions follow [Semantic Versioning](https://semver.org/) once 1.0.0 is release
 
 ### Fixed
 
+- **Android: opening sound off the main thread could stall the app for a minute or more.** .NET 10 for Android (seen with
+  CoreCLR) resolves each imported system function first used on another thread by way of the main thread, and waits seconds for
+  each when the main thread is blocked, for instance on the thread that is opening the stream (dotnet/android issue 12826).
+  The AAudio backend no longer imports any function: it looks them up by name, so nothing waits on the main thread.
 - **Android on arm64: the program ended at the first sound** when .NET ran it with CoreCLR (a segmentation fault in the system's
   audio library, at its first call into the library). The AAudio backend no longer gives AAudio any callback: a thread of its own
   writes and reads with AAudio's blocking calls, and a disconnect is learned from their results. The output buffer holds one block

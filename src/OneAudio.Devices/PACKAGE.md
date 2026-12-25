@@ -18,4 +18,6 @@ Console.WriteLine(output.Counters);                        // frames written and
 
 `Audio.CreateInput()` records from the default input. Device listing, exclusive mode on Windows, iOS audio sessions and each backend's behaviour are described in the [API overview](https://github.com/recursive-ai-oss/oneaudio-csharp/blob/main/docs/api.md#devices-recursiveaioneaudiodevices). See the [README](https://github.com/recursive-ai-oss/oneaudio-csharp#readme) for the library as a whole.
 
+On Android, a stream may be opened on any thread, also while the main thread is blocked: the backend imports no native function, so none is resolved by way of the main thread ([dotnet/android#12826](https://github.com/dotnet/android/issues/12826)). No preparation call is needed.
+
 Licensed under MIT OR Apache-2.0, © Recursive AI, LLC.
